@@ -15,6 +15,7 @@ venv/
 # Runtime outputs & uploads
 outputs/
 tmp/
+.worktrees/
 *.mp4
 !sample_data/*.mp4
 *.pt
