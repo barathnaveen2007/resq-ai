@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+
 import folium
 import streamlit as st
 from streamlit_folium import st_folium
@@ -64,7 +66,10 @@ def build_disaster_map(
                     color=col,
                     weight=4,
                     opacity=0.85,
-                    tooltip=f"{r.name} ({r.status.upper()})",
+                    tooltip=(
+                        f"{html.escape(r.name, quote=True)} "
+                        f"({html.escape(r.status.upper(), quote=True)})"
+                    ),
                 ).add_to(m)
 
     # Facilities
@@ -78,7 +83,10 @@ def build_disaster_map(
                 fill=True,
                 fill_color=fcol,
                 fill_opacity=0.85,
-                tooltip=f"{fac.name} [{fac.facility_type}]",
+                tooltip=(
+                    f"{html.escape(fac.name, quote=True)} "
+                    f"[{html.escape(fac.facility_type, quote=True)}]"
+                ),
             ).add_to(m)
 
     # Georeferenced detections (dashed ring = estimated, solid ring = verified)
@@ -95,13 +103,24 @@ def build_disaster_map(
             fill_color=color,
             fill_opacity=0.55,
             popup=folium.Popup(
-                f"<b>{det.class_name.upper()}</b> ({det.id})<br/>"
+                f"<b>{html.escape(det.class_name.upper(), quote=True)}</b> "
+                f"({html.escape(det.id, quote=True)})<br/>"
                 f"Conf: {det.confidence:.2f}<br/>"
-                f"Status: {det.coord_status.value.upper()}<br/>"
-                f"Origin: {det.data_origin.value.upper()}",
+                f"Status: {html.escape(det.coord_status.value.upper(), quote=True)}<br/>"
+                f"GNSS: {html.escape(det.positioning_source, quote=True)}<br/>"
+                f"Constellations: {html.escape(', '.join(det.gnss_constellations) or 'Not identified', quote=True)}<br/>"
+                f"Fix quality: {html.escape(str(det.gnss_fix_quality) if det.gnss_fix_quality is not None else 'Not reported', quote=True)}<br/>"
+                f"NMEA checksum: {html.escape(det.nmea_checksum_status, quote=True)}<br/>"
+                f"Receiver altitude: {html.escape(f'{det.gnss_altitude_m:.2f} m {det.altitude_reference}' if det.gnss_altitude_m is not None else 'Not reported', quote=True)}<br/>"
+                f"HDOP: {html.escape(f'{det.gnss_hdop:.2f}' if det.gnss_hdop is not None else 'Not reported', quote=True)}<br/>"
+                f"Ground-truth error: {html.escape(f'{det.ground_truth_error_m:.2f} m' if det.ground_truth_error_m is not None else 'Not measured', quote=True)}<br/>"
+                f"Origin: {html.escape(det.data_origin.value.upper(), quote=True)}",
                 max_width=240,
             ),
-            tooltip=f"{det.class_name} ({det.coord_status.value})",
+            tooltip=(
+                f"{html.escape(det.class_name, quote=True)} "
+                f"({html.escape(det.coord_status.value, quote=True)})"
+            ),
         ).add_to(m)
 
     return m

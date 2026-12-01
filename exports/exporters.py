@@ -42,6 +42,7 @@ def export_detections_csv(report: MissionReport) -> str:
         "source_file",
         "frame_index",
         "timestamp",
+        "timestamp_source",
         "class",
         "confidence",
         "bbox_xyxy",
@@ -51,6 +52,21 @@ def export_detections_csv(report: MissionReport) -> str:
         "coord_status",
         "coord_reason",
         "est_error_m",
+        "ground_truth_error_m",
+        "positioning_source",
+        "gnss_fix_valid",
+        "gnss_fix_quality",
+        "gnss_fix_type",
+        "gnss_altitude_m",
+        "altitude_reference",
+        "gnss_constellations",
+        "gnss_satellites_used",
+        "gnss_satellites_in_view",
+        "gnss_hdop",
+        "gnss_horizontal_sigma_m",
+        "gnss_horizontal_accuracy_m",
+        "nmea_checksums",
+        "nmea_checksum_status",
         "data_origin",
     ]
     writer = csv.DictWriter(buf, fieldnames=fieldnames)
@@ -58,6 +74,8 @@ def export_detections_csv(report: MissionReport) -> str:
     for det in report.vision.detections:
         row = det.model_dump(mode="json", by_alias=True)
         row["bbox_xyxy"] = json.dumps(row["bbox_xyxy"])
+        row["gnss_constellations"] = ", ".join(row["gnss_constellations"])
+        row["nmea_checksums"] = ", ".join(row["nmea_checksums"])
         writer.writerow({k: row.get(k) for k in fieldnames})
     return buf.getvalue()
 
@@ -84,6 +102,7 @@ def export_geojson(report: MissionReport) -> str:
                     "source_file": det.source_file,
                     "frame_index": det.frame_index,
                     "timestamp": det.timestamp,
+                    "timestamp_source": det.timestamp_source,
                     "class": det.class_name,
                     "confidence": det.confidence,
                     "bbox_xyxy": det.bbox_xyxy,
@@ -91,6 +110,21 @@ def export_geojson(report: MissionReport) -> str:
                     "coord_status": det.coord_status.value,
                     "coord_reason": det.coord_reason,
                     "est_error_m": det.est_error_m,
+                    "ground_truth_error_m": det.ground_truth_error_m,
+                    "positioning_source": det.positioning_source,
+                    "gnss_fix_valid": det.gnss_fix_valid,
+                    "gnss_fix_quality": det.gnss_fix_quality,
+                    "gnss_fix_type": det.gnss_fix_type,
+                    "gnss_altitude_m": det.gnss_altitude_m,
+                    "altitude_reference": det.altitude_reference,
+                    "gnss_constellations": det.gnss_constellations,
+                    "gnss_satellites_used": det.gnss_satellites_used,
+                    "gnss_satellites_in_view": det.gnss_satellites_in_view,
+                    "gnss_hdop": det.gnss_hdop,
+                    "gnss_horizontal_sigma_m": det.gnss_horizontal_sigma_m,
+                    "gnss_horizontal_accuracy_m": det.gnss_horizontal_accuracy_m,
+                    "nmea_checksums": det.nmea_checksums,
+                    "nmea_checksum_status": det.nmea_checksum_status,
                     "data_origin": det.data_origin.value,
                 },
             }
@@ -164,6 +198,35 @@ def export_markdown_report(
         )
     else:
         lines.append(f"- **Note**: {report.georef_eval.note}")
+
+    if report.gnss_summary:
+        gnss = report.gnss_summary
+        accuracy = (
+            f"{gnss.minimum_reported_horizontal_accuracy_m:.2f} m"
+            if gnss.minimum_reported_horizontal_accuracy_m is not None
+            else "not reported"
+        )
+        sigma = (
+            f"{gnss.minimum_reported_horizontal_sigma_m:.2f} m (1-sigma)"
+            if gnss.minimum_reported_horizontal_sigma_m is not None
+            else "not reported"
+        )
+        lines.extend(
+            [
+                "",
+                "### Receiver Positioning",
+                f"- **Source / receiver**: {gnss.positioning_source} / {gnss.receiver_model or 'not identified'}",
+                f"- **Reported constellations**: {', '.join(gnss.constellations) or 'not identified'}",
+                f"- **NMEA checksum validation**: {gnss.nmea_checksum_status}",
+                f"- **Explicitly valid fixes**: {gnss.valid_fix_count}/{gnss.record_count}",
+                f"- **Median HDOP**: {gnss.median_hdop if gnss.median_hdop is not None else 'not reported'}",
+                f"- **Reported horizontal accuracy**: {accuracy}",
+                f"- **Horizontal sigma**: {sigma}",
+                f"- **Latest receiver altitude**: {gnss.last_reported_altitude_m} m {gnss.altitude_reference}"
+                if gnss.last_reported_altitude_m is not None
+                else "- **Latest receiver altitude**: not reported",
+            ]
+        )
 
     lines.extend(
         [

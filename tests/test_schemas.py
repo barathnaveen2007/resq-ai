@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from agents.schemas import (
+    CameraIntrinsics,
     CoordStatus,
     DataOrigin,
     DetectionRecord,
@@ -95,3 +96,35 @@ def test_frame_metadata_missing_fields_detected():
     assert pose is None
     assert "alt_m" in missing
     assert "intrinsics" in missing
+
+
+def test_frame_metadata_requires_ground_elevation_to_convert_receiver_msl_altitude():
+    metadata = FrameMetadata(
+        source_file="receiver.nmea",
+        lat=13.08,
+        lon=80.27,
+        gnss_altitude_m=108.5,
+        altitude_reference="MSL",
+    )
+
+    pose, missing = metadata.to_pose_if_complete()
+
+    assert pose is None
+    assert "alt_m" in missing
+
+    metadata.ground_elevation_m = 8.5
+    metadata.yaw_deg = 0.0
+    metadata.pitch_deg = -90.0
+    metadata.roll_deg = 0.0
+    metadata.intrinsics = CameraIntrinsics(
+        fx=900,
+        fy=900,
+        cx=640,
+        cy=360,
+        image_width=1280,
+        image_height=720,
+    )
+    pose, missing = metadata.to_pose_if_complete()
+    assert pose is not None and missing == []
+    assert pose.alt_m == 100.0
+    assert pose.alt_asl_m == 108.5

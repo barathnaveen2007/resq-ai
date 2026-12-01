@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 from agents.groq_client import GroqReasoningClient
 from agents.schemas import (
     AgentMode,
@@ -39,13 +41,38 @@ class AgentOrchestrator:
         damage: DamageAssessmentResult,
         geospatial: GeospatialResult,
     ) -> EmergencyPlanResult:
-        _, t1 = run_vision_agent(vision, self.use_llm, self.client)
-        _, t2 = run_geolocation_agent(vision, georef_eval, self.use_llm, self.client)
-        _, t3 = run_damage_agent(damage, self.use_llm, self.client)
-        _, t4 = run_spatial_agent(geospatial, self.use_llm, self.client)
-        plan_llm, t5, targets = run_response_agent(
-            vision, damage, geospatial, self.use_llm, self.client
-        )
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            vision_future = executor.submit(
+                run_vision_agent, vision, self.use_llm, self.client
+            )
+            geolocation_future = executor.submit(
+                run_geolocation_agent,
+                vision,
+                georef_eval,
+                self.use_llm,
+                self.client,
+            )
+            damage_future = executor.submit(
+                run_damage_agent, damage, self.use_llm, self.client
+            )
+            spatial_future = executor.submit(
+                run_spatial_agent, geospatial, self.use_llm, self.client
+            )
+            response_future = executor.submit(
+                run_response_agent,
+                vision,
+                damage,
+                geospatial,
+                self.use_llm,
+                self.client,
+            )
+
+            _, t1 = vision_future.result()
+            _, t2 = geolocation_future.result()
+            _, t3 = damage_future.result()
+            _, t4 = spatial_future.result()
+            plan_llm, t5, targets = response_future.result()
+
         rep_narr, t6 = run_report_agent(plan_llm.executive_summary, self.use_llm, self.client)
 
         trace = [t1, t2, t3, t4, t5, t6]

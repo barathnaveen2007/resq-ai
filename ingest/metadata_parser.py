@@ -27,6 +27,29 @@ def _dms_to_deg(dms: Any, ref: str) -> float | None:
         return None
 
 
+def _parse_gnss_constellations(value: Any) -> list[str]:
+    if isinstance(value, str):
+        values = re.split(r"[,;]", value)
+    elif isinstance(value, list):
+        values = value
+    else:
+        return []
+    return [item.strip() for item in values if isinstance(item, str) and item.strip()]
+
+
+def _parse_optional_bool(value: Any) -> bool | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, bool):
+        return value
+    normalized = str(value).strip().lower()
+    if normalized in {"true", "1", "yes", "valid"}:
+        return True
+    if normalized in {"false", "0", "no", "invalid"}:
+        return False
+    return None
+
+
 def parse_exif_metadata(image_path: str | Path) -> FrameMetadata:
     """Extract GNSS and focal length from image EXIF if present; missing fields stay None."""
     p = Path(image_path)
@@ -47,7 +70,10 @@ def parse_exif_metadata(image_path: str | Path) -> FrameMetadata:
                 if "GPSLongitude" in gps and "GPSLongitudeRef" in gps:
                     meta.lon = _dms_to_deg(gps["GPSLongitude"], str(gps["GPSLongitudeRef"]))
                 if "GPSAltitude" in gps:
-                    meta.alt_m = float(gps["GPSAltitude"])
+                    meta.gnss_altitude_m = float(gps["GPSAltitude"])
+                    meta.altitude_reference = "MSL"
+                if "GPSLatitude" in gps and "GPSLongitude" in gps:
+                    meta.positioning_source = "EXIF GPS"
             if "DateTimeOriginal" in exif:
                 meta.timestamp = str(exif["DateTimeOriginal"])
             focal_35 = exif.get("FocalLengthIn35mmFilm")
@@ -75,6 +101,7 @@ def parse_dji_srt(srt_text: str, source_file: str = "uav_video.mp4") -> list[Fra
         lat_m = re.search(r"latitude\s*:\s*([+-]?\d+(?:\.\d+)?)", block, re.IGNORECASE)
         lon_m = re.search(r"longitude\s*:\s*([+-]?\d+(?:\.\d+)?)", block, re.IGNORECASE)
         alt_m = re.search(r"rel_alt\s*:\s*([+-]?\d+(?:\.\d+)?)", block, re.IGNORECASE)
+        abs_alt_m = re.search(r"abs_alt\s*:\s*([+-]?\d+(?:\.\d+)?)", block, re.IGNORECASE)
         yaw_m = re.search(r"gb_yaw\s*:\s*([+-]?\d+(?:\.\d+)?)", block, re.IGNORECASE)
         pitch_m = re.search(r"gb_pitch\s*:\s*([+-]?\d+(?:\.\d+)?)", block, re.IGNORECASE)
         roll_m = re.search(r"gb_roll\s*:\s*([+-]?\d+(?:\.\d+)?)", block, re.IGNORECASE)
@@ -87,9 +114,12 @@ def parse_dji_srt(srt_text: str, source_file: str = "uav_video.mp4") -> list[Fra
             lat=float(lat_m.group(1)) if lat_m else None,
             lon=float(lon_m.group(1)) if lon_m else None,
             alt_m=float(alt_m.group(1)) if alt_m else None,
+            gnss_altitude_m=float(abs_alt_m.group(1)) if abs_alt_m else None,
+            altitude_reference="MSL" if abs_alt_m else "AGL",
             yaw_deg=float(yaw_m.group(1)) if yaw_m else None,
             pitch_deg=float(pitch_m.group(1)) if pitch_m else None,
             roll_deg=float(roll_m.group(1)) if roll_m else None,
+            positioning_source="DJI SRT GNSS" if lat_m and lon_m else "unknown",
             metadata_source="srt",
         )
         _, missing = meta.to_pose_if_complete()
@@ -114,12 +144,34 @@ def parse_metadata_json(raw: bytes | str) -> list[FrameMetadata]:
             lat=item.get("lat"),
             lon=item.get("lon"),
             alt_m=item.get("alt_m"),
+            gnss_altitude_m=item.get("gnss_altitude_m"),
+            altitude_reference=item.get("altitude_reference", "AGL"),
+            ground_elevation_m=item.get("ground_elevation_m"),
             yaw_deg=item.get("yaw_deg"),
             pitch_deg=item.get("pitch_deg"),
             roll_deg=item.get("roll_deg"),
             intrinsics=intr_obj,
             gnss_hdop_m=item.get("gnss_hdop_m"),
+            gnss_hdop=item.get("gnss_hdop"),
+            gnss_pdop=item.get("gnss_pdop"),
+            gnss_vdop=item.get("gnss_vdop"),
+            gnss_constellations=_parse_gnss_constellations(item.get("gnss_constellations")),
+            gnss_fix_valid=_parse_optional_bool(item.get("gnss_fix_valid")),
+            gnss_fix_quality=item.get("gnss_fix_quality"),
+            gnss_fix_type=item.get("gnss_fix_type"),
+            gnss_satellites_used=item.get("gnss_satellites_used"),
+            gnss_satellites_in_view=item.get("gnss_satellites_in_view"),
+            gnss_latitude_sigma_m=item.get("gnss_latitude_sigma_m"),
+            gnss_longitude_sigma_m=item.get("gnss_longitude_sigma_m"),
+            gnss_altitude_sigma_m=item.get("gnss_altitude_sigma_m"),
+            gnss_horizontal_sigma_m=item.get("gnss_horizontal_sigma_m"),
+            gnss_horizontal_accuracy_m=item.get("gnss_horizontal_accuracy_m"),
             attitude_uncertainty_deg=item.get("attitude_uncertainty_deg"),
+            positioning_source=item.get(
+                "positioning_source",
+                "JSON GNSS telemetry" if item.get("lat") is not None and item.get("lon") is not None else "unknown",
+            ),
+            receiver_model=item.get("receiver_model"),
             metadata_source="json",
         )
         _, missing = meta.to_pose_if_complete()
@@ -137,6 +189,10 @@ def parse_metadata_csv(raw: bytes | str) -> list[FrameMetadata]:
         def _flt(k: str) -> float | None:
             v = r.get(k)
             return float(v) if v not in (None, "") else None
+
+        def _int(k: str) -> int | None:
+            value = _flt(k)
+            return int(value) if value is not None else None
 
         intr = None
         if all(_flt(k) is not None for k in ("fx", "fy", "cx", "cy", "image_width", "image_height")):
@@ -160,6 +216,28 @@ def parse_metadata_csv(raw: bytes | str) -> list[FrameMetadata]:
             pitch_deg=_flt("pitch_deg"),
             roll_deg=_flt("roll_deg"),
             intrinsics=intr,
+            gnss_altitude_m=_flt("gnss_altitude_m"),
+            altitude_reference=r.get("altitude_reference") or "AGL",
+            ground_elevation_m=_flt("ground_elevation_m"),
+            gnss_hdop_m=_flt("gnss_hdop_m"),
+            gnss_hdop=_flt("gnss_hdop"),
+            gnss_pdop=_flt("gnss_pdop"),
+            gnss_vdop=_flt("gnss_vdop"),
+            gnss_constellations=_parse_gnss_constellations(r.get("gnss_constellations")),
+            gnss_fix_valid=_parse_optional_bool(r.get("gnss_fix_valid")),
+            gnss_fix_quality=_int("gnss_fix_quality"),
+            gnss_fix_type=r.get("gnss_fix_type") or None,
+            gnss_satellites_used=_int("gnss_satellites_used"),
+            gnss_satellites_in_view=_int("gnss_satellites_in_view"),
+            gnss_latitude_sigma_m=_flt("gnss_latitude_sigma_m"),
+            gnss_longitude_sigma_m=_flt("gnss_longitude_sigma_m"),
+            gnss_altitude_sigma_m=_flt("gnss_altitude_sigma_m"),
+            gnss_horizontal_sigma_m=_flt("gnss_horizontal_sigma_m"),
+            gnss_horizontal_accuracy_m=_flt("gnss_horizontal_accuracy_m"),
+            attitude_uncertainty_deg=_flt("attitude_uncertainty_deg"),
+            positioning_source=r.get("positioning_source")
+            or ("CSV GNSS telemetry" if r.get("lat") and r.get("lon") else "unknown"),
+            receiver_model=r.get("receiver_model") or None,
             metadata_source="csv",
         )
         _, missing = meta.to_pose_if_complete()

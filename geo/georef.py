@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime
 from typing import Optional
 
 import numpy as np
@@ -15,6 +16,114 @@ from agents.schemas import (
     FrameMetadata,
     UAVPose,
 )
+
+_MAX_TELEMETRY_TIME_DELTA_SECONDS = 2.0
+
+
+def _parse_aware_timestamp(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _is_nmea_metadata(meta: FrameMetadata) -> bool:
+    return "nmea" in meta.metadata_source.lower().split("+")
+
+
+def _match_metadata(
+    det: DetectionRecord,
+    metadata_by_file: dict[str, list[FrameMetadata]],
+) -> FrameMetadata | None:
+    records = metadata_by_file.get(det.source_file, [])
+    if not records:
+        return None
+    if len(records) == 1 and not _is_nmea_metadata(records[0]):
+        return records[0]
+
+    det_time = _parse_aware_timestamp(det.timestamp)
+    timed_records: list[tuple[float, FrameMetadata]] = []
+    if det_time is not None:
+        timed_records = [
+            (abs((meta_time - det_time).total_seconds()), meta)
+            for meta in records
+            if not (
+                _is_nmea_metadata(meta)
+                and det.timestamp_source != "capture_time"
+            )
+            if (meta_time := _parse_aware_timestamp(meta.timestamp)) is not None
+        ]
+    time_matches = [
+        (delta, meta)
+        for delta, meta in timed_records
+        if delta <= _MAX_TELEMETRY_TIME_DELTA_SECONDS
+    ]
+    if time_matches:
+        time_matches.sort(key=lambda pair: pair[0])
+        anchor = next(
+            (meta for _, meta in time_matches if _is_nmea_metadata(meta)),
+            time_matches[0][1],
+        )
+        exact_records = [
+            meta
+            for meta in records
+            if not _is_nmea_metadata(meta) and meta.frame_index == det.frame_index
+        ]
+        supplements = [
+            meta for _, meta in time_matches if meta is not anchor
+        ]
+        supplements.extend(
+            meta
+            for meta in exact_records
+            if meta is not anchor and meta not in supplements
+        )
+        updates: dict[str, object] = {}
+        camera_fields = (
+            "alt_m",
+            "ground_elevation_m",
+            "yaw_deg",
+            "pitch_deg",
+            "roll_deg",
+            "intrinsics",
+            "attitude_uncertainty_deg",
+        )
+        for field in camera_fields:
+            if getattr(anchor, field) is None:
+                value = next(
+                    (getattr(meta, field) for meta in supplements if getattr(meta, field) is not None),
+                    None,
+                )
+                if value is not None:
+                    updates[field] = value
+        if supplements:
+            updates["metadata_source"] = "+".join(
+                sorted({anchor.metadata_source, *(meta.metadata_source for meta in supplements)})
+            )
+            sources = sorted(
+                {
+                    anchor.positioning_source,
+                    *(meta.positioning_source for meta in supplements if meta.positioning_source != "unknown"),
+                }
+            )
+            updates["positioning_source"] = " + ".join(sources)
+        return anchor.model_copy(update=updates) if updates else anchor
+
+    exact = next(
+        (
+            meta
+            for meta in records
+            if not _is_nmea_metadata(meta)
+            and meta.frame_index == det.frame_index
+        ),
+        None,
+    )
+    if exact is not None:
+        return exact
+
+    return None
 
 
 def pixel_to_ground_enu(
@@ -64,17 +173,19 @@ def georeference_detections(
     detections: list[DetectionRecord], metadata_list: list[FrameMetadata]
 ) -> list[DetectionRecord]:
     """Georeference detections using matched FrameMetadata; never invents coordinates."""
-    by_key: dict[tuple[str, int], FrameMetadata] = {
-        (m.source_file, m.frame_index): m for m in metadata_list
-    }
-    by_file: dict[str, FrameMetadata] = {}
+    by_file: dict[str, list[FrameMetadata]] = {}
     for m in metadata_list:
-        by_file.setdefault(m.source_file, m)
+        by_file.setdefault(m.source_file, []).append(m)
 
     out: list[DetectionRecord] = []
     for det in detections:
-        meta = by_key.get((det.source_file, det.frame_index)) or by_file.get(det.source_file)
+        meta = _match_metadata(det, by_file)
         if meta is None:
+            reason = (
+                f"No UTC telemetry epoch within {_MAX_TELEMETRY_TIME_DELTA_SECONDS:.1f}s"
+                if by_file.get(det.source_file)
+                else f"No metadata found for {det.source_file} frame {det.frame_index}"
+            )
             out.append(
                 det.model_copy(
                     update={
@@ -82,8 +193,22 @@ def georeference_detections(
                         "lon": None,
                         "alt": None,
                         "coord_status": CoordStatus.UNAVAILABLE,
-                        "coord_reason": f"No metadata found for {det.source_file} frame {det.frame_index}",
+                        "coord_reason": reason,
                         "est_error_m": None,
+                        "positioning_source": "unknown",
+                        "gnss_fix_valid": None,
+                        "gnss_fix_quality": None,
+                        "gnss_fix_type": None,
+                        "gnss_altitude_m": None,
+                        "altitude_reference": "unknown",
+                        "gnss_constellations": [],
+                        "gnss_satellites_used": None,
+                        "gnss_satellites_in_view": None,
+                        "gnss_hdop": None,
+                        "gnss_horizontal_sigma_m": None,
+                        "gnss_horizontal_accuracy_m": None,
+                        "nmea_checksums": [],
+                        "nmea_checksum_status": "not_applicable",
                     }
                 )
             )
@@ -91,6 +216,11 @@ def georeference_detections(
 
         pose, missing = meta.to_pose_if_complete()
         if pose is None or meta.intrinsics is None:
+            reason = (
+                "Receiver reported an invalid GNSS fix"
+                if meta.gnss_fix_valid is False
+                else f"Missing metadata fields: {', '.join(missing)}"
+            )
             out.append(
                 det.model_copy(
                     update={
@@ -98,8 +228,22 @@ def georeference_detections(
                         "lon": None,
                         "alt": None,
                         "coord_status": CoordStatus.UNAVAILABLE,
-                        "coord_reason": f"Missing metadata fields: {', '.join(missing)}",
+                        "coord_reason": reason,
                         "est_error_m": None,
+                        "positioning_source": meta.positioning_source,
+                        "gnss_fix_valid": meta.gnss_fix_valid,
+                        "gnss_fix_quality": meta.gnss_fix_quality,
+                        "gnss_fix_type": meta.gnss_fix_type,
+                        "gnss_altitude_m": meta.gnss_altitude_m,
+                        "altitude_reference": meta.altitude_reference,
+                        "gnss_constellations": meta.gnss_constellations,
+                        "gnss_satellites_used": meta.gnss_satellites_used,
+                        "gnss_satellites_in_view": meta.gnss_satellites_in_view,
+                        "gnss_hdop": meta.gnss_hdop,
+                        "gnss_horizontal_sigma_m": meta.gnss_horizontal_sigma_m,
+                        "gnss_horizontal_accuracy_m": meta.gnss_horizontal_accuracy_m,
+                        "nmea_checksums": meta.nmea_checksums,
+                        "nmea_checksum_status": meta.nmea_checksum_status,
                     }
                 )
             )
@@ -119,15 +263,31 @@ def georeference_detections(
                         "coord_status": CoordStatus.UNAVAILABLE,
                         "coord_reason": "Camera ray points at or above horizon (no ground intersection)",
                         "est_error_m": None,
+                        "positioning_source": meta.positioning_source,
+                        "gnss_fix_valid": meta.gnss_fix_valid,
+                        "gnss_fix_quality": meta.gnss_fix_quality,
+                        "gnss_fix_type": meta.gnss_fix_type,
+                        "gnss_altitude_m": meta.gnss_altitude_m,
+                        "altitude_reference": meta.altitude_reference,
+                        "gnss_constellations": meta.gnss_constellations,
+                        "gnss_satellites_used": meta.gnss_satellites_used,
+                        "gnss_satellites_in_view": meta.gnss_satellites_in_view,
+                        "gnss_hdop": meta.gnss_hdop,
+                        "gnss_horizontal_sigma_m": meta.gnss_horizontal_sigma_m,
+                        "gnss_horizontal_accuracy_m": meta.gnss_horizontal_accuracy_m,
+                        "nmea_checksums": meta.nmea_checksums,
+                        "nmea_checksum_status": meta.nmea_checksum_status,
                     }
                 )
             )
             continue
 
         lat, lon = enu_to_wgs84(enu[0], enu[1], pose.lat, pose.lon)
-        hdop = meta.gnss_hdop_m if meta.gnss_hdop_m is not None else 1.5
-        att_deg = meta.attitude_uncertainty_deg if meta.attitude_uncertainty_deg is not None else 1.0
-        est_err = round(hdop + pose.alt_m * math.tan(math.radians(att_deg)), 2)
+        est_err = (
+            round(meta.gnss_horizontal_accuracy_m, 2)
+            if meta.gnss_horizontal_accuracy_m is not None
+            else None
+        )
 
         out.append(
             det.model_copy(
@@ -136,8 +296,22 @@ def georeference_detections(
                     "lon": round(lon, 7),
                     "alt": round(pose.ground_elevation_m, 2),
                     "coord_status": CoordStatus.ESTIMATED,
-                    "coord_reason": "Estimated via ray-plane intersection from UAV GNSS, attitude, and intrinsics",
+                    "coord_reason": "Estimated via ray-plane intersection from timestamp-matched GNSS, attitude, and intrinsics",
                     "est_error_m": est_err,
+                    "positioning_source": meta.positioning_source,
+                    "gnss_fix_valid": meta.gnss_fix_valid,
+                    "gnss_fix_quality": meta.gnss_fix_quality,
+                    "gnss_fix_type": meta.gnss_fix_type,
+                    "gnss_altitude_m": meta.gnss_altitude_m,
+                    "altitude_reference": meta.altitude_reference,
+                    "gnss_constellations": meta.gnss_constellations,
+                    "gnss_satellites_used": meta.gnss_satellites_used,
+                    "gnss_satellites_in_view": meta.gnss_satellites_in_view,
+                    "gnss_hdop": meta.gnss_hdop,
+                    "gnss_horizontal_sigma_m": meta.gnss_horizontal_sigma_m,
+                    "gnss_horizontal_accuracy_m": meta.gnss_horizontal_accuracy_m,
+                    "nmea_checksums": meta.nmea_checksums,
+                    "nmea_checksum_status": meta.nmea_checksum_status,
                 }
             )
         )

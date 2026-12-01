@@ -77,23 +77,59 @@ class FrameMetadata(BaseModel):
     lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
     lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
     alt_m: Optional[float] = Field(default=None, gt=0.0)
+    gnss_altitude_m: Optional[float] = None
+    altitude_reference: Literal["unknown", "AGL", "MSL", "ellipsoid"] = "AGL"
+    ground_elevation_m: Optional[float] = None
     yaw_deg: Optional[float] = None
     pitch_deg: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
     roll_deg: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
     intrinsics: Optional[CameraIntrinsics] = None
     gnss_hdop_m: Optional[float] = Field(default=None, ge=0.0)
+    gnss_hdop: Optional[float] = Field(default=None, ge=0.0)
+    gnss_pdop: Optional[float] = Field(default=None, ge=0.0)
+    gnss_vdop: Optional[float] = Field(default=None, ge=0.0)
+    gnss_constellations: list[str] = Field(default_factory=list)
+    gnss_fix_valid: Optional[bool] = None
+    gnss_fix_quality: Optional[int] = Field(default=None, ge=0)
+    gnss_fix_type: Optional[str] = None
+    gnss_satellites_used: Optional[int] = Field(default=None, ge=0)
+    gnss_satellites_in_view: Optional[int] = Field(default=None, ge=0)
+    gnss_latitude_sigma_m: Optional[float] = Field(default=None, ge=0.0)
+    gnss_longitude_sigma_m: Optional[float] = Field(default=None, ge=0.0)
+    gnss_altitude_sigma_m: Optional[float] = Field(default=None, ge=0.0)
+    gnss_horizontal_sigma_m: Optional[float] = Field(default=None, ge=0.0)
+    gnss_horizontal_accuracy_m: Optional[float] = Field(default=None, ge=0.0)
+    nmea_checksums: list[str] = Field(default_factory=list)
+    nmea_checksum_status: Literal[
+        "not_applicable", "verified", "not_present", "mixed", "contains_invalid"
+    ] = "not_applicable"
     attitude_uncertainty_deg: Optional[float] = Field(default=None, ge=0.0)
+    positioning_source: str = "unknown"
+    receiver_model: Optional[str] = None
     metadata_source: str = "none"
     missing_fields: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
     def to_pose_if_complete(self) -> tuple[Optional[UAVPose], list[str]]:
         missing: list[str] = []
+        requires_explicit_fix = "nmea" in self.metadata_source.lower().split("+")
+        if self.gnss_fix_valid is False or (
+            requires_explicit_fix and self.gnss_fix_valid is not True
+        ):
+            missing.append("valid_gnss_fix")
         if self.lat is None:
             missing.append("lat")
         if self.lon is None:
             missing.append("lon")
-        if self.alt_m is None:
+        altitude_agl = self.alt_m
+        if (
+            altitude_agl is None
+            and self.gnss_altitude_m is not None
+            and self.altitude_reference == "MSL"
+            and self.ground_elevation_m is not None
+        ):
+            altitude_agl = self.gnss_altitude_m - self.ground_elevation_m
+        if altitude_agl is None or altitude_agl <= 0:
             missing.append("alt_m")
         if self.yaw_deg is None:
             missing.append("yaw_deg")
@@ -109,7 +145,13 @@ class FrameMetadata(BaseModel):
             UAVPose(
                 lat=self.lat,
                 lon=self.lon,
-                alt_m=self.alt_m,
+                alt_m=altitude_agl,
+                alt_asl_m=(
+                    self.gnss_altitude_m
+                    if self.altitude_reference == "MSL"
+                    else None
+                ),
+                ground_elevation_m=self.ground_elevation_m or 0.0,
                 yaw_deg=self.yaw_deg,
                 pitch_deg=self.pitch_deg,
                 roll_deg=self.roll_deg,
@@ -128,6 +170,7 @@ class DetectionRecord(BaseModel):
     source_file: str
     frame_index: int = Field(default=0, ge=0)
     timestamp: str
+    timestamp_source: Literal["capture_time", "inference", "unknown"] = "unknown"
     class_name: str = Field(..., alias="class")
     confidence: float = Field(..., ge=0.0, le=1.0)
     bbox_xyxy: list[float] = Field(..., min_length=4, max_length=4)
@@ -137,6 +180,23 @@ class DetectionRecord(BaseModel):
     coord_status: CoordStatus = CoordStatus.UNAVAILABLE
     coord_reason: str = ""
     est_error_m: Optional[float] = Field(default=None, ge=0.0)
+    ground_truth_error_m: Optional[float] = Field(default=None, ge=0.0)
+    positioning_source: str = "unknown"
+    gnss_fix_valid: Optional[bool] = None
+    gnss_fix_quality: Optional[int] = Field(default=None, ge=0)
+    gnss_fix_type: Optional[str] = None
+    gnss_altitude_m: Optional[float] = None
+    altitude_reference: Literal["unknown", "AGL", "MSL", "ellipsoid"] = "unknown"
+    gnss_constellations: list[str] = Field(default_factory=list)
+    gnss_satellites_used: Optional[int] = Field(default=None, ge=0)
+    gnss_satellites_in_view: Optional[int] = Field(default=None, ge=0)
+    gnss_hdop: Optional[float] = Field(default=None, ge=0.0)
+    gnss_horizontal_sigma_m: Optional[float] = Field(default=None, ge=0.0)
+    gnss_horizontal_accuracy_m: Optional[float] = Field(default=None, ge=0.0)
+    nmea_checksums: list[str] = Field(default_factory=list)
+    nmea_checksum_status: Literal[
+        "not_applicable", "verified", "not_present", "mixed", "contains_invalid"
+    ] = "not_applicable"
     data_origin: DataOrigin = DataOrigin.REAL
 
     @model_validator(mode="after")
@@ -176,6 +236,9 @@ class VisionSummary(BaseModel):
     detections: list[DetectionRecord] = Field(default_factory=list)
     data_origin: DataOrigin = DataOrigin.REAL
     warnings: list[str] = Field(default_factory=list)
+    nmea_checksum_status: Literal[
+        "not_applicable", "verified", "not_present", "mixed", "contains_invalid"
+    ] = "not_applicable"
 
 
 class GroundTruthPoint(BaseModel):
@@ -208,6 +271,29 @@ class GeorefEvaluationResult(BaseModel):
     status_label: str = "Not evaluated"
     note: str = "No ground truth checkpoints provided."
     data_origin: DataOrigin = DataOrigin.REAL
+
+
+class GnssSummary(BaseModel):
+    """Receiver-reported positioning coverage for the mission."""
+
+    positioning_source: str = "unknown"
+    receiver_model: Optional[str] = None
+    record_count: int = Field(default=0, ge=0)
+    valid_fix_count: int = Field(default=0, ge=0)
+    constellations: list[str] = Field(default_factory=list)
+    first_timestamp: Optional[str] = None
+    last_timestamp: Optional[str] = None
+    max_satellites_used: Optional[int] = Field(default=None, ge=0)
+    max_satellites_in_view: Optional[int] = Field(default=None, ge=0)
+    median_hdop: Optional[float] = Field(default=None, ge=0.0)
+    minimum_reported_horizontal_accuracy_m: Optional[float] = Field(default=None, ge=0.0)
+    minimum_reported_horizontal_sigma_m: Optional[float] = Field(default=None, ge=0.0)
+    last_reported_altitude_m: Optional[float] = None
+    altitude_reference: Literal["unknown", "AGL", "MSL", "ellipsoid"] = "unknown"
+    warnings: list[str] = Field(default_factory=list)
+    nmea_checksum_status: Literal[
+        "not_applicable", "verified", "not_present", "mixed", "contains_invalid"
+    ] = "not_applicable"
 
 
 class FloodAssessment(BaseModel):
@@ -376,6 +462,7 @@ class MissionReport(BaseModel):
     using_sample_data: bool = False
     vision: VisionSummary
     georef_eval: GeorefEvaluationResult
+    gnss_summary: Optional[GnssSummary] = None
     damage: DamageAssessmentResult
     geospatial: GeospatialResult
     emergency_plan: EmergencyPlanResult

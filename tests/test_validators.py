@@ -2,13 +2,21 @@
 
 from pathlib import Path
 
-from ingest.metadata_parser import parse_dji_srt, parse_metadata_json
+from ingest.metadata_parser import parse_dji_srt, parse_metadata_csv, parse_metadata_json
 from ingest.validators import (
+    safe_upload_filename,
     validate_geojson_bytes,
     validate_ground_truth_bytes,
     validate_image_file,
     validate_video_file,
 )
+
+
+def test_safe_upload_filename_removes_paths_and_reserved_names():
+    assert safe_upload_filename(r"..\..\outside.jpg") == "outside.jpg"
+    assert safe_upload_filename("../../outside.jpg") == "outside.jpg"
+    assert safe_upload_filename("CON.jpg") == "upload_CON.jpg"
+    assert safe_upload_filename("..") == "upload"
 
 
 def test_validate_image_and_video():
@@ -44,3 +52,15 @@ def test_parse_srt_and_json_metadata():
     assert len(jframes) == 2
     pose, missing = jframes[0].to_pose_if_complete()
     assert pose is not None and missing == []
+
+
+def test_parse_navic_constellation_metadata_from_json_and_csv():
+    json_frames = parse_metadata_json(
+        '{"source_file":"uav.jpg","gnss_constellations":["GPS","NavIC"]}'
+    )
+    assert json_frames[0].gnss_constellations == ["GPS", "NavIC"]
+
+    csv_frames = parse_metadata_csv(
+        "source_file,gnss_constellations\nuav.jpg,\"GPS; NavIC\"\n"
+    )
+    assert csv_frames[0].gnss_constellations == ["GPS", "NavIC"]

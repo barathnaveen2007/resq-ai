@@ -61,7 +61,7 @@ def evaluate_georeferencing(
     det_by_id = {d.id: d for d in geo_dets}
     errors: list[float] = []
     per_point: list[dict] = []
-    verified_ids: set[str] = set()
+    verified_errors: dict[str, float] = {}
 
     for gt in ground_truth:
         matched = det_by_id.get(gt.target_detection_id) if gt.target_detection_id else None
@@ -76,7 +76,7 @@ def evaluate_georeferencing(
             )
         err_m = geodesic_distance_m(gt.lat, gt.lon, matched.lat, matched.lon)  # type: ignore[arg-type]
         errors.append(err_m)
-        verified_ids.add(matched.id)
+        verified_errors[matched.id] = err_m
         per_point.append(
             {"gt_id": gt.id, "det_id": matched.id, "error_m": round(err_m, 3)}
         )
@@ -86,9 +86,10 @@ def evaluate_georeferencing(
             update={
                 "coord_status": CoordStatus.VERIFIED,
                 "coord_reason": f"{d.coord_reason} (verified against ground truth)",
+                "ground_truth_error_m": round(verified_errors[d.id], 3),
             }
         )
-        if d.id in verified_ids
+        if d.id in verified_errors
         else d
         for d in detections
     ]

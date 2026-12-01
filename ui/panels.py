@@ -11,14 +11,15 @@ import streamlit as st
 
 from agents.schemas import CoordStatus, MissionReport
 from sample_data.sample_scenario import build_sample_mission_report
-from ui.components import badge, kpi, sample_data_banner, severity_pill, state_card, tile
+from ui.components import animated_visual_modes, badge, kpi, sample_data_banner, severity_pill, state_card, tile
 from ui.map_view import render_map_hero
 from ui.theme import inject_theme
 
 
 def render_top_bar(report: MissionReport) -> None:
     radar_svg = (
-        '<svg width="22" height="22" viewBox="0 0 24 24" style="vertical-align:middle;margin-right:8px;">'
+        '<svg class="resq-radar-icon" aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" '
+        'style="vertical-align:middle;margin-right:8px;">'
         '<circle cx="12" cy="12" r="10" fill="none" stroke="#3DA5FF" stroke-width="1.5" stroke-opacity="0.45"/>'
         '<circle cx="12" cy="12" r="5" fill="none" stroke="#3DA5FF" stroke-width="1" stroke-opacity="0.35"/>'
         '<line x1="12" y1="12" x2="12" y2="2" stroke="#2ED47A" stroke-width="2" stroke-linecap="round">'
@@ -182,6 +183,55 @@ def render_media_preview(report: MissionReport, extra_media: dict[str, Any] | No
 
 
 def render_detection_table(report: MissionReport) -> None:
+    summary = report.gnss_summary
+    st.subheader("NavIC / GNSS Positioning")
+    if summary is None:
+        st.caption("No receiver positioning telemetry was uploaded.")
+    else:
+        accuracy = (
+            f"{summary.minimum_reported_horizontal_accuracy_m:.2f} m"
+            if summary.minimum_reported_horizontal_accuracy_m is not None
+            else "Not reported"
+        )
+        sigma = (
+            f"{summary.minimum_reported_horizontal_sigma_m:.2f} m (1σ)"
+            if summary.minimum_reported_horizontal_sigma_m is not None
+            else "Not reported"
+        )
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Receiver": summary.receiver_model or "Not identified",
+                        "Position source": summary.positioning_source,
+                        "NMEA checksum status": summary.nmea_checksum_status,
+                        "Reported constellations": ", ".join(summary.constellations) or "Not identified",
+                        "Fixes explicitly valid": summary.valid_fix_count,
+                        "GNSS epochs": summary.record_count,
+                        "Max satellites used": summary.max_satellites_used,
+                        "Max satellites in view": summary.max_satellites_in_view,
+                        "Median HDOP": summary.median_hdop,
+                        "Latest receiver altitude": (
+                            f"{summary.last_reported_altitude_m:.2f} m {summary.altitude_reference}"
+                            if summary.last_reported_altitude_m is not None
+                            else "Not reported"
+                        ),
+                        "Reported horizontal accuracy": accuracy,
+                        "Horizontal sigma": sigma,
+                        "UTC range": (
+                            f"{summary.first_timestamp} — {summary.last_timestamp}"
+                            if summary.first_timestamp and summary.last_timestamp
+                            else "Unavailable"
+                        ),
+                    }
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+        for warning in summary.warnings:
+            st.warning(warning)
+
     dets = report.vision.detections
     if not dets:
         st.markdown(state_card("empty", "No Detections", "0 objects detected."), unsafe_allow_html=True)
@@ -190,9 +240,23 @@ def render_detection_table(report: MissionReport) -> None:
         {
             "ID": d.id,
             "Class": d.class_name,
+            "Timestamp source": d.timestamp_source,
             "Conf": round(d.confidence, 2),
             "Lat": d.lat,
             "Lon": d.lon,
+            "Position source": d.positioning_source,
+            "Constellations": ", ".join(d.gnss_constellations) or "Not identified",
+            "Fix valid": d.gnss_fix_valid,
+            "Fix quality": d.gnss_fix_quality,
+            "Fix type": d.gnss_fix_type,
+            "Receiver altitude (m)": d.gnss_altitude_m,
+            "Altitude reference": d.altitude_reference,
+            "Satellites used": d.gnss_satellites_used,
+            "HDOP": d.gnss_hdop,
+            "Reported accuracy (m)": d.gnss_horizontal_accuracy_m,
+            "Horizontal sigma (m)": d.gnss_horizontal_sigma_m,
+            "Ground-truth error (m)": d.ground_truth_error_m,
+            "NMEA checksum status": d.nmea_checksum_status,
             "Coord Status": d.coord_status.value.upper(),
             "Reason": d.coord_reason,
             "Origin": d.data_origin.value.upper(),
@@ -236,6 +300,7 @@ def render_dashboard(
     render_top_bar(report)
     sample_data_banner(report.using_sample_data)
     render_kpi_row(report)
+    st.markdown(animated_visual_modes(), unsafe_allow_html=True)
 
     col_map, col_rec = st.columns([8, 4])
     with col_map:

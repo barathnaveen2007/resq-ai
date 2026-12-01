@@ -16,6 +16,22 @@ VIDEO_EXTS = {".mp4", ".mov", ".avi"}
 GEOJSON_EXTS = {".geojson", ".json"}
 META_EXTS = {".json", ".csv", ".srt"}
 GT_EXTS = {".csv", ".json"}
+_WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def safe_upload_filename(filename: str) -> str:
+    """Return a path-free filename safe to use inside an upload directory."""
+    basename = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    safe_name = "".join(char for char in basename if char.isalnum() or char in "._-").rstrip(".")
+    if safe_name in {"", ".", ".."}:
+        return "upload"
+    if safe_name.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES:
+        return f"upload_{safe_name}"
+    return safe_name
 
 
 def validate_image_file(path_or_bytes: str | Path | bytes, filename: str = "") -> tuple[bool, str, np.ndarray | None]:

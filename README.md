@@ -18,3 +18,32 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest -v
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
+
+## Dataset workspace
+Place sourced media and original annotations under `data/`, and record each
+source, licence, acquisition date, and local asset path in
+[`data/dataset_sources.csv`](data/dataset_sources.csv). The folder layout and
+validation command are documented in [`data/README.md`](data/README.md):
+
+NMEA 0183 receiver logs (`.nmea`, `.log`, or `.txt`) are supported alongside
+JSON, CSV, and DJI SRT telemetry. NMEA RMC/GGA/GNS/GSA/GSV/GST records retain
+receiver fix quality, DOP, satellite counts, reported uncertainty, UTC epochs,
+and only explicitly identified constellations (including NavIC talker/system
+IDs). Supplied checksums are verified and retained with each matched epoch. A
+generic `GN` sentence is not labelled NavIC. NMEA altitude is treated as
+mean-sea-level altitude; pixel georeferencing needs an AGL altitude or a
+supplied ground elevation, plus camera attitude and intrinsics.
+
+Timed logs are matched to media in UTC within two seconds. Supply the media
+capture start as ISO 8601 UTC to align video frames (using the video frame
+rate) or images. Reported accuracy and ground-truth error are kept separate;
+HDOP is not converted into metres without receiver-specific calibration.
+Telemetry exports can include `gnss_constellations` and GNSS quality fields.
+No receiver-specific binary/vendor decoder is enabled unless its format is
+identified and supported by a supplied log. LLM agent prompts use an
+India/Tamil Nadu pilot context and must not infer local services or conditions
+absent from mission data.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\validate_datasets.py
+```
