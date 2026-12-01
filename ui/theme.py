@@ -38,8 +38,16 @@ html, body, [class*="css"] {
   background-color: var(--bg-0);
 }
 
+@keyframes resq-bg-drift {
+  0% { background-position: 0% 0%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 0%; }
+}
+
 .stApp {
-  background: linear-gradient(180deg, var(--bg-0) 0%, var(--bg-1) 55%, var(--bg-2) 100%);
+  background: linear-gradient(135deg, #060B18 0%, #0A1226 40%, #0F1B36 75%, #060B18 100%);
+  background-size: 220% 220%;
+  animation: resq-bg-drift 18s ease-in-out infinite;
 }
 
 .mono {
@@ -240,17 +248,32 @@ section[data-testid="stSidebar"] {
 }
 
 .stTabs [data-baseweb="tab-list"] {
-  gap: 8px;
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  padding-bottom: 8px;
+  margin-bottom: 12px;
 }
 
 .stTabs [data-baseweb="tab"] {
   border-radius: 10px;
-  padding: 8px 14px;
-  transition: background 0.2s ease, transform 0.2s ease;
+  padding: 8px 16px;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  transition: background 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+}
+
+.stTabs [data-baseweb="tab"][aria-selected="true"] {
+  background: rgba(61, 165, 255, 0.16) !important;
+  border-color: rgba(61, 165, 255, 0.5) !important;
+  color: #EAF0FF !important;
 }
 
 .stTabs [data-baseweb="tab"]:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.08);
   transform: translateY(-1px);
 }
 

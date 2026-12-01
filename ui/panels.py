@@ -17,9 +17,19 @@ from ui.theme import inject_theme
 
 
 def render_top_bar(report: MissionReport) -> None:
+    radar_svg = (
+        '<svg width="22" height="22" viewBox="0 0 24 24" style="vertical-align:middle;margin-right:8px;">'
+        '<circle cx="12" cy="12" r="10" fill="none" stroke="#3DA5FF" stroke-width="1.5" stroke-opacity="0.45"/>'
+        '<circle cx="12" cy="12" r="5" fill="none" stroke="#3DA5FF" stroke-width="1" stroke-opacity="0.35"/>'
+        '<line x1="12" y1="12" x2="12" y2="2" stroke="#2ED47A" stroke-width="2" stroke-linecap="round">'
+        '<animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="2.5s" repeatCount="indefinite"/>'
+        '</line>'
+        '<circle cx="12" cy="12" r="2.2" fill="#2ED47A"/>'
+        '</svg>'
+    )
     st.markdown(
         f'<div class="resq-tile elev-2" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
-        f'<div><div style="font-size:1.25rem;font-weight:700;"><span class="resq-live-dot"></span>🛰 RESQ AI — {report.mission_name}</div>'
+        f'<div><div style="font-size:1.25rem;font-weight:700;">{radar_svg}RESQ AI — {report.mission_name}</div>'
         f'<div class="resq-tile-sub mono">Mission {report.mission_id} | {report.generated_at}</div></div>'
         f'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">'
         f'{badge(report.data_origin.value.upper(), report.data_origin.value)}'
@@ -245,7 +255,7 @@ def render_dashboard(
         st.subheader("Georeferencing Accuracy")
         render_georef_accuracy_panel(report)
 
-    t_det, t_agt, t_exp = st.tabs(["Detection Records", "Agent Trace Log", "Exports & Reports"])
+    t_det, t_agt, t_exp = st.tabs(["📋 Detection Records", "🤖 Agent Trace Log", "📦 Exports & Reports"])
     with t_det:
         render_detection_table(report)
     with t_agt:
