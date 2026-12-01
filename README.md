@@ -18,6 +18,14 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
+## Render deployment
+
+Render uses [`render.yaml`](render.yaml) to bind Streamlit to `0.0.0.0:$PORT`.
+Set `APP_PASSWORD` and optionally `GROQ_API_KEY` in the Render environment.
+Without `APP_PASSWORD` the password gate is disabled; without `GROQ_API_KEY`
+the agents use the labelled rule-based fallback. Uploaded video processing is
+limited to 120 seconds, 300 sampled frames, and 1280 pixels on the longest side.
+
 ## Dataset workspace
 Place sourced media and original annotations under `data/`, and record each
 source, licence, acquisition date, and local asset path in

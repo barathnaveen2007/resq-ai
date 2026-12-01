@@ -5,9 +5,9 @@ from __future__ import annotations
 import streamlit as st
 
 
-def get_theme_css() -> str:
+def get_theme_css(background_effects: bool = True) -> str:
     """Return full CSS for RESQ AI command center."""
-    return """
+    css = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
@@ -214,10 +214,17 @@ html, body, [class*="css"] {
 }
 
 .resq-kpi-label {
+  display: block;
   font-size: 0.75rem;
   color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.05em;
+  overflow-wrap: anywhere;
+}
+
+.resq-kpi-origin {
+  min-height: 28px;
+  padding-top: 5px;
 }
 
 .resq-kpi-val {
@@ -226,11 +233,13 @@ html, body, [class*="css"] {
   font-weight: 600;
   color: var(--text-primary);
   margin: 4px 0 2px 0;
+  overflow-wrap: anywhere;
 }
 
 .resq-kpi-delta {
   font-size: 0.76rem;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .resq-badge {
@@ -252,6 +261,7 @@ html, body, [class*="css"] {
 .resq-badge.estimated { border-color: #3DA5FF; color: #3DA5FF; background: rgba(61, 165, 255, 0.12); }
 .resq-badge.fallback { border-color: #FF7A1A; color: #FF7A1A; background: rgba(255, 122, 26, 0.12); }
 .resq-badge.critical { border-color: #FF3B3B; color: #FF3B3B; background: rgba(255, 59, 59, 0.14); }
+.resq-badge.simulated { border-color: #FF7A1A; color: #FF7A1A; background: rgba(255, 122, 26, 0.12); }
 
 .resq-banner-sample {
   background: linear-gradient(90deg, rgba(255, 195, 31, 0.14), rgba(255, 122, 26, 0.10), rgba(255, 195, 31, 0.14));
@@ -336,6 +346,42 @@ section[data-testid="stSidebar"] {
   height: 48%;
   background: linear-gradient(180deg, transparent, rgba(4, 11, 30, 0.88));
   pointer-events: none;
+}
+
+.stApp::before,
+.stApp::after {
+  position: fixed;
+  z-index: -1;
+  pointer-events: none;
+}
+
+[data-testid="stMain"] {
+  position: relative;
+  z-index: 0;
+}
+
+.stApp iframe {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
+}
+
+.stApp::before,
+.stApp::after {
+  position: fixed;
+  z-index: -1;
+  pointer-events: none;
+}
+
+[data-testid="stMain"] {
+  position: relative;
+  z-index: 0;
+}
+
+.stApp iframe {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
 }
 
 .resq-motion-copy {
@@ -545,8 +591,19 @@ section[data-testid="stSidebar"] {
 }
 </style>
 """
+    if not background_effects:
+        css += """
+<style>
+.stApp { animation: none !important; background-size: auto !important; }
+.resq-motion-card, .resq-banner-sample, .resq-tile, .resq-kpi,
+.resq-live-dot, .resq-radar-icon animateTransform {
+  animation: none !important;
+}
+</style>
+"""
+    return css
 
 
-def inject_theme() -> None:
+def inject_theme(background_effects: bool = True) -> None:
     """Inject command center CSS into Streamlit."""
-    st.markdown(get_theme_css(), unsafe_allow_html=True)
+    st.markdown(get_theme_css(background_effects), unsafe_allow_html=True)

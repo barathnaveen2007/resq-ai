@@ -10,7 +10,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from agents.schemas import CoordStatus, MissionReport
+from agents.schemas import CoordStatus, DataOrigin, MissionReport
 from sample_data.sample_scenario import build_sample_mission_report
 from ui.components import animated_visual_modes, badge, kpi, sample_data_banner, severity_pill, state_card, tile
 from ui.map_view import render_map_hero
@@ -62,20 +62,24 @@ def render_kpi_row(report: MissionReport) -> None:
             unsafe_allow_html=True,
         )
     with c4:
-        simulated_buildings = sum(
-            detection.class_name == "building"
-            and detection.data_origin.value == "simulated"
-            for detection in report.vision.detections
+        buildings_supported = (
+            report.vision.can_detect_aerial_buildings
+            or report.vision.data_origin == DataOrigin.SAMPLE
+        )
+        building_value = (
+            str(cnt.get("building", 0))
+            if buildings_supported
+            else "Not supported"
         )
         b_note = (
-            f"{simulated_buildings} simulated demo markers"
-            if simulated_buildings
-            else "Aerial weights active"
+            "Aerial weights active"
             if report.vision.can_detect_aerial_buildings
-            else "COCO: requires aerial weights"
+            else "Sample scenario data"
+            if report.vision.data_origin == DataOrigin.SAMPLE
+            else "Not supported by this model - aerial weights required"
         )
         st.markdown(
-            kpi("Buildings", str(cnt.get("building", 0)), b_note, "#2ED47A", "🏢", report.vision.data_origin.value.upper()),
+            kpi("Buildings", building_value, b_note, "#2ED47A", "🏢", report.vision.data_origin.value.upper()),
             unsafe_allow_html=True,
         )
 
@@ -335,7 +339,11 @@ def render_detection_table(report: MissionReport) -> None:
             "HDOP": d.gnss_hdop,
             "Reported accuracy (m)": d.gnss_horizontal_accuracy_m,
             "Horizontal sigma (m)": d.gnss_horizontal_sigma_m,
-            "Ground-truth error (m)": d.ground_truth_error_m,
+            "Ground-truth error (m)": (
+                f"{d.ground_truth_error_m:.2f}"
+                if report.georef_eval.evaluated and d.ground_truth_error_m is not None
+                else "Not evaluated"
+            ),
             "NMEA checksum status": d.nmea_checksum_status,
             "Coord Status": d.coord_status.value.upper(),
             "Reason": d.coord_reason,
@@ -369,9 +377,10 @@ def render_dashboard(
     approval_state: Optional[dict[str, str]] = None,
     extra_media: Optional[dict[str, Any]] = None,
     export_panel_fn: Optional[Callable[[MissionReport, dict[str, str]], None]] = None,
+    background_effects: bool = True,
 ) -> None:
     """Render full RESQ AI Command Center dashboard."""
-    inject_theme()
+    inject_theme(background_effects=background_effects)
     if report is None:
         report = build_sample_mission_report()
     if approval_state is None:

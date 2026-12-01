@@ -4,10 +4,16 @@ import re
 from pathlib import Path
 from unittest.mock import patch
 
-from agents.schemas import CoordStatus, FloodAssessment
+from agents.schemas import CoordStatus, DataOrigin, FloodAssessment
 from sample_data.sample_scenario import build_sample_mission_report
 from ui.components import animated_visual_modes, badge, kpi, severity_pill, state_card, tile
-from ui.map_view import build_disaster_map, map_accessibility_rows
+from ui.map_view import (
+    MISSION_AREA_CENTER,
+    build_disaster_map,
+    invalid_map_coordinate_count,
+    map_accessibility_rows,
+    render_map_hero,
+)
 from ui.panels import render_top_bar
 from ui.theme import get_theme_css
 
@@ -57,6 +63,10 @@ def test_theme_css_supports_tablet_phone_and_keyboard_use():
     assert "@media (max-width: 700px)" in css
     assert '[data-testid="stHorizontalBlock"] > [data-testid="stColumn"]' in css
     assert ".stApp :focus-visible" in css
+    assert "z-index: -1" in css
+    assert "pointer-events: none" in css
+    assert ".stApp iframe" in css
+    assert "animation: none !important" in get_theme_css(background_effects=False)
 
 
 def test_components_render_accessible_badges():
@@ -75,6 +85,38 @@ def test_components_render_accessible_badges():
     assert "Flood waves" in modes
     assert "Radar sweep" in modes
     assert "Aurora drift" in modes
+    assert "resq-kpi-origin" in k
+
+
+def test_password_gate_skips_when_unset_and_compares_configured_password():
+    from app import _password_matches
+
+    assert _password_matches("", "")
+    assert _password_matches("correct horse", "correct horse")
+    assert not _password_matches("wrong", "correct horse")
+
+
+def test_coco_building_kpi_is_not_reported_as_zero():
+    from unittest.mock import MagicMock
+
+    from ui.panels import render_kpi_row
+
+    report = build_sample_mission_report()
+    report.vision.data_origin = DataOrigin.REAL
+    report.vision.can_detect_aerial_buildings = False
+
+    with patch("ui.panels.st.columns") as columns:
+        columns.return_value = [MagicMock() for _ in range(4)]
+        for column in columns.return_value:
+            column.__enter__.return_value = column
+            column.__exit__.return_value = False
+        with patch("ui.panels.st.markdown") as markdown:
+            render_kpi_row(report)
+
+    html_rows = [call.args[0] for call in markdown.call_args_list]
+    buildings = next(row for row in html_rows if "Buildings" in row)
+    assert "Not supported" in buildings
+    assert "aerial weights required" in buildings
 
 
 def test_state_cards_announce_errors_and_loading_state():
@@ -164,6 +206,87 @@ def test_map_excludes_unavailable_detections():
     html_out = fmap.get_root().render()
     assert "smp-det-01" in html_out
     assert "smp-det-03" not in html_out
+
+
+def test_map_skips_bad_coordinates_and_counts_warning():
+    report = build_sample_mission_report()
+    detection = next(
+        detection
+        for detection in report.vision.detections
+        if detection.coord_status != CoordStatus.UNAVAILABLE
+    )
+    report.vision.detections = [
+        item.model_copy(update={"lat": 91.0, "lon": 80.0})
+        if item.id == detection.id
+        else item
+        for item in report.vision.detections
+    ]
+
+    html_out = build_disaster_map(report).get_root().render()
+
+    assert detection.id not in html_out
+    assert invalid_map_coordinate_count(report) == 1
+
+
+def test_map_coordinate_ranges_and_dark_light_tiles():
+    report = build_sample_mission_report()
+    detection = next(
+        detection
+        for detection in report.vision.detections
+        if detection.coord_status != CoordStatus.UNAVAILABLE
+    )
+    report.vision.detections = [
+        item.model_copy(update={"lat": 90.0, "lon": 180.0})
+        if item.id == detection.id
+        else item
+        for item in report.vision.detections
+    ]
+    dark_html = build_disaster_map(report, theme="dark").get_root().render()
+    light_html = build_disaster_map(report, theme="light").get_root().render()
+
+    assert detection.id in dark_html
+    assert "dark_all" in dark_html
+    assert "light_all" in light_html
+    assert "tileerror" in dark_html
+    assert "OpenStreetMap" in dark_html
+    assert "OpenStreetMap" in light_html
+
+
+def test_map_builds_at_mission_center_with_zero_points():
+    report = build_sample_mission_report()
+    report.vision.detections = []
+    report.geospatial.facilities = []
+    report.geospatial.routes = []
+
+    fmap = build_disaster_map(report)
+    html_out = fmap.get_root().render()
+
+    assert list(fmap.location) == MISSION_AREA_CENTER
+    assert "OpenStreetMap" in html_out
+    assert "CircleMarker" not in html_out
+
+
+def test_map_hero_shows_base_only_state_when_no_points():
+    from unittest.mock import MagicMock
+
+    report = build_sample_mission_report()
+    report.vision.detections = []
+    report.geospatial.facilities = []
+    report.geospatial.routes = []
+    columns = [MagicMock() for _ in range(3)]
+    with (
+        patch("ui.map_view.st.columns", return_value=columns),
+        patch("ui.map_view.st.get_option", return_value="dark"),
+        patch("ui.map_view.st.spinner"),
+        patch("ui.map_view.st_folium"),
+        patch("ui.map_view.st.checkbox", return_value=False),
+        patch("ui.map_view.st.info") as info,
+        patch("ui.map_view.st.warning"),
+        patch("ui.map_view.st.caption"),
+    ):
+        render_map_hero(report)
+
+    info.assert_any_call("No georeferenced points available - showing base map only")
 
 
 def test_map_accessibility_rows_include_unavailable_coordinates():

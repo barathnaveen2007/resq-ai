@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -73,7 +74,13 @@ def validate_video_file(path: str | Path) -> tuple[bool, str, dict[str, Any] | N
     cap.release()
     if frame_count <= 0:
         return False, f"Video '{p.name}' contains 0 readable frames.", None
-    return True, "Valid video", {"frame_count": frame_count, "fps": fps}
+    if not math.isfinite(fps) or fps <= 0:
+        return False, f"Video '{p.name}' has invalid frame-rate metadata.", None
+    return True, "Valid video", {
+        "frame_count": frame_count,
+        "fps": fps,
+        "duration_s": frame_count / fps,
+    }
 
 
 def validate_geojson_bytes(raw: bytes | str, filename: str = "layers.geojson") -> tuple[bool, str, dict[str, Any] | None]:

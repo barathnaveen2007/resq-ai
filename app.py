@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hmac
+import os
+import secrets
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -9,6 +12,7 @@ import statistics
 from typing import Any
 
 import streamlit as st
+import cv2
 
 import config
 from agents.orchestrator import AgentOrchestrator
@@ -44,14 +48,42 @@ from ingest.validators import (
 )
 from sample_data.sample_scenario import build_sample_mission_report
 from ui.panels import render_dashboard
-from vision.detector import (
-    DisasterDetector,
-    add_simulated_building_demo_markers,
-    build_simulated_demo_vision,
-)
+from vision.detector import DisasterDetector
 from vision.onnx_edge import benchmark_onnx_fps, export_to_onnx
 
 st.set_page_config(page_title=config.APP_TITLE, page_icon="🛰", layout="wide")
+
+MAX_VIDEO_DURATION_SECONDS = 120
+MAX_VIDEO_RESOLUTION = 1280
+MAX_VIDEO_INFERENCE_FRAMES = 300
+
+
+@st.cache_resource(show_spinner="Loading detection model...")
+def _get_detector(backend: str, model_path: str) -> DisasterDetector:
+    return DisasterDetector(model_path=model_path, backend=backend)
+
+
+def _password_matches(candidate: str, configured_password: str) -> bool:
+    return not configured_password or hmac.compare_digest(candidate, configured_password)
+
+
+def _password_gate() -> bool:
+    configured_password = os.environ.get("APP_PASSWORD", "")
+    if not configured_password:
+        return True
+    candidate = st.text_input("Application password", type="password", key="app_password")
+    if not _password_matches(candidate, configured_password):
+        st.info("Enter the application password to continue.")
+        return False
+    return True
+
+
+def _write_upload(uploaded_file: Any, directory: Path) -> tuple[Path, str]:
+    """Write an upload to a random temporary filename and preserve its safe source name."""
+    source_name = safe_upload_filename(uploaded_file.name)
+    path = directory / f"{secrets.token_hex(16)}{Path(source_name).suffix.lower()}"
+    path.write_bytes(uploaded_file.getvalue())
+    return path, source_name
 
 
 def _summarize_gnss(records: list[FrameMetadata]) -> GnssSummary | None:
@@ -223,8 +255,7 @@ def _run_pipeline_from_uploads(
         tmp = Path(tmpdir)
         primary_dir = tmp / "primary"
         primary_dir.mkdir()
-        p_path = primary_dir / safe_upload_filename(primary_file.name)
-        p_path.write_bytes(primary_file.getvalue())
+        p_path, source_name = _write_upload(primary_file, primary_dir)
 
         is_video = p_path.suffix.lower() in {".mp4", ".mov", ".avi"}
         video_info = None
@@ -236,23 +267,57 @@ def _run_pipeline_from_uploads(
             st.error(msg)
             return None, extra_media
 
-        detector = DisasterDetector(backend=vision_backend)
+        model_path = (
+            config.ONNX_MODEL_PATH
+            if vision_backend == "onnx"
+            else config.AERIAL_MODEL_PATH or config.YOLO_MODEL_PATH
+        )
+        detector = _get_detector(vision_backend, model_path)
+        if not detector.is_ready:
+            st.error(
+                "The detection model could not be loaded. No model detections will be "
+                f"generated. {detector.load_error or 'Check the configured model path.'}"
+            )
         if is_video:
-            vision, _ = detector.detect_video(
-                p_path, imgsz=imgsz, conf=conf, frame_stride=frame_stride, data_origin=DataOrigin.REAL
-            )
-            if not detector.is_ready:
-                st.warning(detector.load_error or "No detection model is available for this video.")
-        else:
-            vision, _ = detector.detect_image(
-                p_path, imgsz=imgsz, conf=conf, data_origin=DataOrigin.REAL
-            )
-            if not detector.is_ready:
-                vision = build_simulated_demo_vision(p_path)
-                st.warning(
-                    f"{detector.load_error or 'No detection model is available.'} "
-                    "Showing clearly labelled simulated demo detections."
+            progress = st.progress(0.0, text="Preparing video processing...")
+            try:
+                vision, _ = detector.detect_video(
+                    p_path,
+                    imgsz=imgsz,
+                    conf=conf,
+                    frame_stride=frame_stride,
+                    data_origin=DataOrigin.REAL,
+                    max_duration_s=MAX_VIDEO_DURATION_SECONDS,
+                    max_resolution=MAX_VIDEO_RESOLUTION,
+                    max_inference_frames=MAX_VIDEO_INFERENCE_FRAMES,
+                    source_filename=source_name,
+                    progress_callback=lambda value: progress.progress(
+                        value, text=f"Processing video ({value:.0%})..."
+                    ),
                 )
+            except (cv2.error, OSError, RuntimeError, ValueError) as exc:
+                st.error(
+                    f"Video processing failed ({type(exc).__name__}). "
+                    "Check that the file is a supported, readable MP4, MOV, or AVI."
+                )
+                return None, extra_media
+            finally:
+                progress.empty()
+        else:
+            try:
+                vision, _ = detector.detect_image(
+                    p_path,
+                    imgsz=imgsz,
+                    conf=conf,
+                    data_origin=DataOrigin.REAL,
+                    source_filename=source_name,
+                )
+            except (cv2.error, OSError, RuntimeError, ValueError) as exc:
+                st.error(
+                    f"Image processing failed ({type(exc).__name__}). "
+                    "Check that the image is supported and readable."
+                )
+                return None, extra_media
 
         if capture_start is not None:
             if is_video:
@@ -300,7 +365,7 @@ def _run_pipeline_from_uploads(
                     parse_telemetry_file(
                         meta_file.name,
                         raw_m,
-                        p_path.name,
+                        source_name,
                         reference_date=capture_start.date() if capture_start else None,
                     )
                 )
@@ -309,11 +374,11 @@ def _run_pipeline_from_uploads(
         if not metadata_list and not meta_files and not is_video:
             metadata_list = [parse_exif_metadata(p_path)]
         metadata_list = [
-            metadata.model_copy(
-                update={"source_file": safe_upload_filename(metadata.source_file)}
-            )
+            metadata.model_copy(update={"source_file": source_name})
             for metadata in metadata_list
         ]
+        for warning in vision.warnings:
+            st.warning(warning)
 
         georef_dets = georeference_detections(vision.detections, metadata_list)
         vision = vision.model_copy(update={"detections": georef_dets})
@@ -331,9 +396,6 @@ def _run_pipeline_from_uploads(
             vision.detections, gt_points, target_error_m=config.GEOREF_TARGET_ERROR_M, data_origin=DataOrigin.REAL
         )
         vision = vision.model_copy(update={"detections": verified_dets})
-        if not is_video and detector.is_ready and not detector.can_detect_aerial_buildings:
-            vision = add_simulated_building_demo_markers(vision, p_path)
-
         # Flood & Change detection
         pose, _ = metadata_list[0].to_pose_if_complete() if metadata_list else (None, [])
         intr = metadata_list[0].intrinsics if metadata_list else None
@@ -345,8 +407,7 @@ def _run_pipeline_from_uploads(
         if pre_file is not None and not is_video:
             pre_dir = tmp / "pre"
             pre_dir.mkdir()
-            pre_path = pre_dir / safe_upload_filename(pre_file.name)
-            pre_path.write_bytes(pre_file.getvalue())
+            pre_path, _ = _write_upload(pre_file, pre_dir)
             pre_ok, pre_msg, _ = validate_image_file(pre_path)
             if pre_ok:
                 change_res = detect_temporal_change(pre_path, p_path)
@@ -400,6 +461,9 @@ def _run_pipeline_from_uploads(
 
 
 def main() -> None:
+    if not _password_gate():
+        st.stop()
+
     if "approval_state" not in st.session_state:
         st.session_state["approval_state"] = {}
     if "mission_report" not in st.session_state:
@@ -424,6 +488,7 @@ def main() -> None:
         )
         backend_key = "onnx" if vision_backend == "ONNX Runtime (CPU)" else "ultralytics"
         use_llm = st.checkbox("Enable Groq LLM (if GROQ_API_KEY set)", value=True)
+        background_effects = st.checkbox("Background effects", value=False)
 
         if mode == "Sample Disaster Scenario (SAMPLE)":
             if st.button("Load / Reset Sample Scenario", use_container_width=True):
@@ -488,7 +553,7 @@ def main() -> None:
     if st.session_state["mission_report"] is None:
         from ui.theme import inject_theme
         from ui.components import tile, state_card
-        inject_theme()
+        inject_theme(background_effects=background_effects)
         st.markdown(
             tile(
                 "RESQ AI — Ready for Real Mission Data",
@@ -512,6 +577,7 @@ def main() -> None:
             approval_state=st.session_state["approval_state"],
             extra_media=st.session_state["extra_media"],
             export_panel_fn=_render_exports_panel,
+            background_effects=background_effects,
         )
 
 

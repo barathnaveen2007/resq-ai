@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
+import math
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import cv2
 import numpy as np
@@ -368,6 +369,7 @@ class DisasterDetector:
         timestamp: str | None = None,
         data_origin: DataOrigin = DataOrigin.REAL,
         output_dir: str | Path | None = None,
+        source_filename: str | None = None,
     ) -> tuple[VisionSummary, Optional[Path]]:
         p = Path(image_path)
         ts = timestamp or datetime.now(timezone.utc).isoformat()
@@ -397,7 +399,15 @@ class DisasterDetector:
 
         t0 = time.perf_counter()
         records = self._infer_frame(
-            frame, p.name, frame_index, ts, imgsz, conf, iou, data_origin, "img"
+            frame,
+            source_filename or p.name,
+            frame_index,
+            ts,
+            imgsz,
+            conf,
+            iou,
+            data_origin,
+            "img",
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         fps = 1000.0 / max(1e-3, elapsed_ms)
@@ -438,6 +448,11 @@ class DisasterDetector:
         max_frames: int = 300,
         data_origin: DataOrigin = DataOrigin.REAL,
         output_dir: str | Path | None = None,
+        max_duration_s: float = 120.0,
+        max_resolution: int = 1280,
+        max_inference_frames: int = 300,
+        source_filename: str | None = None,
+        progress_callback: Callable[[float], None] | None = None,
     ) -> tuple[VisionSummary, Optional[Path]]:
         p = Path(video_path)
         if not self.is_ready:
@@ -464,38 +479,108 @@ class DisasterDetector:
                 None,
             )
 
-        fps_in = cap.get(cv2.CAP_PROP_FPS) or 10.0
+        fps_in = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if (
+            not math.isfinite(fps_in)
+            or fps_in <= 0
+            or total_frames <= 0
+            or max_duration_s <= 0
+            or max_resolution <= 0
+            or max_inference_frames <= 0
+        ):
+            cap.release()
+            return (
+                VisionSummary(
+                    model_name=self.model_path_str,
+                    can_detect_aerial_buildings=self.can_detect_aerial_buildings,
+                    capability_notice=self.capability_notice,
+                    data_origin=data_origin,
+                    warnings=[f"Could not read valid duration or frame metadata for video '{p.name}'. "
+                              "Try a supported MP4, MOV, or AVI file."],
+                ),
+                None,
+            )
+
+        source_frame_limit = max(1, min(total_frames, int(max_duration_s * fps_in)))
+        sampled_frame_limit = max(1, min(max_frames, max_inference_frames))
+        effective_stride = max(
+            max(1, frame_stride),
+            math.ceil(source_frame_limit / sampled_frame_limit),
+        )
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
+        scale = min(1.0, max_resolution / max(w, h))
+        output_width = max(1, int(round(w * scale)))
+        output_height = max(1, int(round(h * scale)))
 
         out_dir = Path(output_dir) if output_dir else config.ANNOTATED_DIR
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"annotated_{p.stem}.mp4"
         writer = cv2.VideoWriter(
-            str(out_path), cv2.VideoWriter_fourcc(*"mp4v"), max(1.0, fps_in / max(1, frame_stride)), (w, h)
+            str(out_path),
+            cv2.VideoWriter_fourcc(*"mp4v"),
+            max(1.0, fps_in / effective_stride),
+            (output_width, output_height),
         )
+        if not writer.isOpened():
+            cap.release()
+            writer.release()
+            return (
+                VisionSummary(
+                    model_name=self.model_path_str,
+                    can_detect_aerial_buildings=self.can_detect_aerial_buildings,
+                    capability_notice=self.capability_notice,
+                    data_origin=data_origin,
+                    warnings=[f"Could not create an annotated video for '{p.name}'. "
+                              "Check that the video codec is supported."],
+                ),
+                None,
+            )
 
         all_records: list[DetectionRecord] = []
         processed = 0
         frame_idx = 0
         t_start = time.perf_counter()
         base_ts = datetime.now(timezone.utc).isoformat()
-
-        while frame_idx < max_frames:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            if frame_idx % max(1, frame_stride) == 0:
-                recs = self._infer_frame(
-                    frame, p.name, frame_idx, base_ts, imgsz, conf, iou, data_origin, "vid"
-                )
-                all_records.extend(recs)
-                writer.write(_draw_detections(frame, recs))
-                processed += 1
-            frame_idx += 1
-
-        cap.release()
-        writer.release()
+        progress_interval = max(1, source_frame_limit // 100)
+        try:
+            while frame_idx < source_frame_limit and processed < sampled_frame_limit:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                if frame_idx % effective_stride == 0:
+                    if (
+                        scale < 1.0
+                        or frame.shape[1] != output_width
+                        or frame.shape[0] != output_height
+                    ):
+                        frame = cv2.resize(frame, (output_width, output_height))
+                    recs = self._infer_frame(
+                        frame,
+                        source_filename or p.name,
+                        frame_idx,
+                        base_ts,
+                        imgsz,
+                        conf,
+                        iou,
+                        data_origin,
+                        "vid",
+                    )
+                    all_records.extend(recs)
+                    writer.write(_draw_detections(frame, recs))
+                    processed += 1
+                frame_idx += 1
+                if progress_callback and (
+                    frame_idx % progress_interval == 0
+                    or frame_idx >= source_frame_limit
+                ):
+                    progress_callback(min(frame_idx / source_frame_limit, 1.0))
+        finally:
+            cap.release()
+            writer.release()
+        if progress_callback:
+            progress_callback(1.0)
 
         total_sec = max(1e-4, time.perf_counter() - t_start)
         inf_fps = processed / total_sec if processed else 0.0
@@ -505,6 +590,17 @@ class DisasterDetector:
         for r in all_records:
             counts[r.class_name] = counts.get(r.class_name, 0) + 1
 
+        warnings = []
+        if total_frames / fps_in > max_duration_s:
+            warnings.append(
+                f"Video exceeds the {max_duration_s:g}-second limit; only the first "
+                f"{max_duration_s:g} seconds were processed."
+            )
+        if effective_stride > max(1, frame_stride):
+            warnings.append(
+                f"Frame stride was increased to {effective_stride} to cap processing "
+                f"at {sampled_frame_limit} sampled frames."
+            )
         return (
             VisionSummary(
                 total_frames_processed=processed,
@@ -518,6 +614,7 @@ class DisasterDetector:
                 annotated_media_path=str(out_path),
                 detections=all_records,
                 data_origin=data_origin,
+                warnings=warnings,
             ),
             out_path,
         )

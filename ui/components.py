@@ -20,7 +20,7 @@ _SEVERITY_META = {
 def badge(label: str, tone: str = "info") -> str:
     """Render an origin/status badge."""
     safe = html.escape(label, quote=True)
-    cls = tone.lower() if tone.lower() in {"sample", "real", "estimated", "fallback", "critical"} else "info"
+    cls = tone.lower() if tone.lower() in {"sample", "real", "simulated", "estimated", "fallback", "critical"} else "info"
     return f'<span class="resq-badge {cls}" role="img" aria-label="{safe}">{safe}</span>'
 
 
@@ -67,8 +67,8 @@ def kpi(
     icon_html = f'<span aria-hidden="true">{html.escape(icon)}</span> ' if icon else ""
     return (
         f'<div class="resq-kpi" style="border-top:2px solid {accent};">'
-        f'<div style="display:flex;justify-content:space-between;align-items:center;">'
-        f'<span class="resq-kpi-label">{icon_html}{html.escape(label)}</span>{tag_html}</div>'
+        f'<div class="resq-kpi-label">{icon_html}{html.escape(label)}</div>'
+        f'<div class="resq-kpi-origin">{tag_html}</div>'
         f'<div class="resq-kpi-val">{html.escape(value)}</div>'
         f'{delta_html}</div>'
     )

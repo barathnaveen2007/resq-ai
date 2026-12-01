@@ -25,14 +25,12 @@ from agents.schemas import (
 
 FALLBACK_LABEL = "Rule-based fallback (not an autonomous AI agent)"
 _REGIONAL_CONTEXT = (
-    "Operational context: India, with this pilot focused on Tamil Nadu. Use metric units "
-    "and Indian English. Refer to a Tamil Nadu district or local service only when supported "
-    "by supplied coordinates or data; never invent local contacts, facilities, policies, "
-    "weather, road conditions, or emergency procedures. Treat NavIC as a GNSS constellation "
-    "only when supplied telemetry explicitly reports it. Do not claim live receiver access, "
-    "improved accuracy, or a NavIC fix unless the active stream or supplied telemetry supports it. "
-    "Use only supplied coordinates and GNSS "
-    "quality metadata."
+    "India (Tamil Nadu pilot); use metric units and Indian English. Mention local districts "
+    "or services only when supplied data or coordinates support them. Never invent contacts, "
+    "facilities, policies, weather, road conditions, or emergency procedures. Treat NavIC as "
+    "GNSS only if telemetry explicitly reports it. Do not claim live receiver access, improved "
+    "accuracy, or a NavIC fix without active-stream or supplied telemetry. Use only supplied "
+    "coordinates and GNSS quality metadata."
 )
 
 
