@@ -1,0 +1,123 @@
+"""Interactive Folium hero map with honest coordinate status styling."""
+
+from __future__ import annotations
+
+import folium
+import streamlit as st
+from streamlit_folium import st_folium
+
+from agents.schemas import CoordStatus, MissionReport
+
+_ROUTE_COLORS = {
+    "accessible": "#2ED47A",
+    "partially_blocked": "#FFC31F",
+    "blocked": "#FF3B3B",
+}
+
+
+def build_disaster_map(
+    report: MissionReport,
+    show_flood: bool = True,
+    show_roads: bool = True,
+    show_facilities: bool = True,
+) -> folium.Map:
+    """Build dark-theme Folium map; excludes unavailable-coordinate detections."""
+    plotted_dets = [
+        d for d in report.vision.detections
+        if d.coord_status in (CoordStatus.ESTIMATED, CoordStatus.VERIFIED)
+        and d.lat is not None
+        and d.lon is not None
+    ]
+    pts = [(d.lat, d.lon) for d in plotted_dets]
+    if not pts and report.geospatial.facilities:
+        pts = [(f.lat, f.lon) for f in report.geospatial.facilities]
+    center = (
+        [sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)]  # type: ignore[misc]
+        if pts
+        else [13.0110, 80.2420]
+    )
+
+    m = folium.Map(location=center, zoom_start=15, tiles="CartoDB dark_matter", control_scale=True)
+
+    # Flood overlay
+    flood = report.damage.flood_assessment
+    if show_flood and flood and flood.flood_polygons_geojson:
+        folium.GeoJson(
+            flood.flood_polygons_geojson,
+            name="Estimated Flood Extent",
+            style_function=lambda _: {
+                "fillColor": "#3DA5FF",
+                "color": "#3DA5FF",
+                "weight": 1.5,
+                "fillOpacity": 0.25,
+            },
+        ).add_to(m)
+
+    # Roads
+    if show_roads:
+        for r in report.geospatial.routes:
+            if len(r.coordinates) >= 2:
+                latlons = [[c[1], c[0]] for c in r.coordinates]
+                col = _ROUTE_COLORS.get(r.status, "#A9B6D3")
+                folium.PolyLine(
+                    latlons,
+                    color=col,
+                    weight=4,
+                    opacity=0.85,
+                    tooltip=f"{r.name} ({r.status.upper()})",
+                ).add_to(m)
+
+    # Facilities
+    if show_facilities:
+        for fac in report.geospatial.facilities:
+            fcol = "#2ED47A" if fac.facility_type == "hospital" else ("#3DA5FF" if fac.facility_type == "shelter" else "#FFC31F")
+            folium.CircleMarker(
+                location=[fac.lat, fac.lon],
+                radius=7,
+                color=fcol,
+                fill=True,
+                fill_color=fcol,
+                fill_opacity=0.85,
+                tooltip=f"{fac.name} [{fac.facility_type}]",
+            ).add_to(m)
+
+    # Georeferenced detections (dashed ring = estimated, solid ring = verified)
+    for det in plotted_dets:
+        is_verified = det.coord_status == CoordStatus.VERIFIED
+        color = "#FF3B3B" if det.class_name == "person" else ("#FF7A1A" if det.class_name == "vehicle" else "#FFC31F")
+        folium.CircleMarker(
+            location=[det.lat, det.lon],
+            radius=9,
+            color=color,
+            weight=3,
+            dash_array=None if is_verified else "5, 5",
+            fill=True,
+            fill_color=color,
+            fill_opacity=0.55,
+            popup=folium.Popup(
+                f"<b>{det.class_name.upper()}</b> ({det.id})<br/>"
+                f"Conf: {det.confidence:.2f}<br/>"
+                f"Status: {det.coord_status.value.upper()}<br/>"
+                f"Origin: {det.data_origin.value.upper()}",
+                max_width=240,
+            ),
+            tooltip=f"{det.class_name} ({det.coord_status.value})",
+        ).add_to(m)
+
+    return m
+
+
+def render_map_hero(report: MissionReport) -> None:
+    """Render interactive map hero tile with layer toggles."""
+    c1, c2, c3 = st.columns(3)
+    show_flood = c1.checkbox("Flood Heuristic", value=True, key="layer_flood")
+    show_roads = c2.checkbox("Road Access", value=True, key="layer_roads")
+    show_fac = c3.checkbox("Facilities", value=True, key="layer_fac")
+
+    m = build_disaster_map(report, show_flood=show_flood, show_roads=show_roads, show_facilities=show_fac)
+    st_folium(m, width=None, height=430, returned_objects=[])
+    unavail = sum(1 for d in report.vision.detections if d.coord_status == CoordStatus.UNAVAILABLE)
+    st.caption(
+        f"Map legend: Solid ring = VERIFIED | Dashed ring = ESTIMATED | "
+        f"{unavail} detection(s) with UNAVAILABLE coordinates omitted from map (listed in table)."
+    )

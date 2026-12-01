@@ -1,0 +1,305 @@
+"""Ultralytics YOLO & ONNX disaster object detector with honest aerial-building guard."""
+
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+import cv2
+import numpy as np
+
+import config
+from agents.schemas import CoordStatus, DataOrigin, DetectionRecord, VisionSummary
+from vision.onnx_edge import resolve_yolo_weights
+
+COCO_VEHICLE_CLASSES = {"car", "truck", "bus", "motorcycle", "bicycle"}
+BUILDING_KEYWORDS = {"building", "house", "structure", "rooftop"}
+
+CLASS_COLORS = {
+    "person": (61, 165, 255),   # BGR-ish info/amber
+    "vehicle": (31, 195, 255),
+    "building": (122, 212, 46),
+}
+
+
+def _map_class_name(raw_name: str, allow_buildings: bool) -> Optional[str]:
+    low = raw_name.strip().lower()
+    if low == "person":
+        return "person"
+    if low in COCO_VEHICLE_CLASSES or low == "vehicle":
+        return "vehicle"
+    if allow_buildings and any(k in low for k in BUILDING_KEYWORDS):
+        return "building"
+    return None
+
+
+def _draw_detections(frame: np.ndarray, records: list[DetectionRecord]) -> np.ndarray:
+    annotated = frame.copy()
+    for rec in records:
+        x1, y1, x2, y2 = [int(round(v)) for v in rec.bbox_xyxy]
+        color = CLASS_COLORS.get(rec.class_name, (230, 230, 230))
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
+        label = f"{rec.class_name} {rec.confidence:.2f}"
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+        cv2.rectangle(annotated, (x1, max(0, y1 - th - 8)), (x1 + tw + 6, y1), color, -1)
+        cv2.putText(
+            annotated,
+            label,
+            (x1 + 3, max(12, y1 - 4)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (10, 15, 25),
+            1,
+            cv2.LINE_AA,
+        )
+    return annotated
+
+
+class DisasterDetector:
+    """YOLO-based detector for people, vehicles, and (if custom aerial weights) buildings."""
+
+    def __init__(self, model_path: str | None = None) -> None:
+        self.model_path_str = (
+            model_path or config.AERIAL_MODEL_PATH or config.YOLO_MODEL_PATH
+        )
+        self.model = None
+        self.load_error: Optional[str] = None
+        self.can_detect_aerial_buildings: bool = False
+        self.capability_notice: str = (
+            "Standard COCO model detects people and vehicles; aerial buildings require custom aerial weights. Never faking buildings."
+        )
+        self._load_model()
+
+    def _load_model(self) -> None:
+        try:
+            from ultralytics import YOLO
+
+            resolved = resolve_yolo_weights(self.model_path_str)
+            self.model = YOLO(str(resolved))
+            names = [str(v).lower() for v in getattr(self.model, "names", {}).values()]
+            if any(any(k in n for k in BUILDING_KEYWORDS) for n in names):
+                self.can_detect_aerial_buildings = True
+                self.capability_notice = (
+                    "Custom aerial weights active: people, vehicles, and buildings enabled."
+                )
+        except Exception as exc:
+            self.load_error = f"Failed to load YOLO model ({self.model_path_str}): {exc}"
+            self.model = None
+
+    def _infer_frame(
+        self,
+        frame_bgr: np.ndarray,
+        source_file: str,
+        frame_index: int,
+        timestamp: str,
+        imgsz: int,
+        conf: float,
+        iou: float,
+        data_origin: DataOrigin,
+        id_prefix: str,
+    ) -> list[DetectionRecord]:
+        if self.model is None:
+            return []
+        results = self.model.predict(
+            source=frame_bgr, imgsz=imgsz, conf=conf, iou=iou, verbose=False
+        )
+        records: list[DetectionRecord] = []
+        if not results:
+            return records
+        res = results[0]
+        names = getattr(res, "names", {}) or {}
+        boxes = getattr(res, "boxes", None)
+        if boxes is None:
+            return records
+        for idx, box in enumerate(boxes):
+            cls_id = int(box.cls[0].item())
+            raw_name = str(names.get(cls_id, cls_id))
+            mapped = _map_class_name(raw_name, self.can_detect_aerial_buildings)
+            if mapped is None:
+                continue
+            xyxy = [round(float(v), 2) for v in box.xyxy[0].tolist()]
+            score = round(float(box.conf[0].item()), 4)
+            records.append(
+                DetectionRecord(
+                    id=f"{id_prefix}-f{frame_index}-d{idx}",
+                    source_file=source_file,
+                    frame_index=frame_index,
+                    timestamp=timestamp,
+                    **{"class": mapped},
+                    confidence=score,
+                    bbox_xyxy=xyxy,
+                    lat=None,
+                    lon=None,
+                    alt=None,
+                    coord_status=CoordStatus.UNAVAILABLE,
+                    coord_reason="Pending georeferencing stage",
+                    data_origin=data_origin,
+                )
+            )
+        return records
+
+    def detect_image(
+        self,
+        image_path: str | Path,
+        imgsz: int = config.DEFAULT_IMGSZ,
+        conf: float = config.DEFAULT_CONF_THRESHOLD,
+        iou: float = config.DEFAULT_IOU_THRESHOLD,
+        frame_index: int = 0,
+        timestamp: str | None = None,
+        data_origin: DataOrigin = DataOrigin.REAL,
+        output_dir: str | Path | None = None,
+    ) -> tuple[VisionSummary, Optional[Path]]:
+        p = Path(image_path)
+        ts = timestamp or datetime.now(timezone.utc).isoformat()
+        if self.model is None:
+            return (
+                VisionSummary(
+                    model_name=self.model_path_str,
+                    can_detect_aerial_buildings=self.can_detect_aerial_buildings,
+                    capability_notice=self.capability_notice,
+                    data_origin=data_origin,
+                    warnings=[self.load_error or "Model not loaded"],
+                ),
+                None,
+            )
+        frame = cv2.imread(str(p))
+        if frame is None:
+            return (
+                VisionSummary(
+                    model_name=self.model_path_str,
+                    can_detect_aerial_buildings=self.can_detect_aerial_buildings,
+                    capability_notice=self.capability_notice,
+                    data_origin=data_origin,
+                    warnings=[f"Could not read image: {p.name}"],
+                ),
+                None,
+            )
+
+        t0 = time.perf_counter()
+        records = self._infer_frame(
+            frame, p.name, frame_index, ts, imgsz, conf, iou, data_origin, "img"
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        fps = 1000.0 / max(1e-3, elapsed_ms)
+
+        out_dir = Path(output_dir) if output_dir else config.ANNOTATED_DIR
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / f"annotated_{p.stem}.jpg"
+        cv2.imwrite(str(out_path), _draw_detections(frame, records))
+
+        counts = {"person": 0, "vehicle": 0, "building": 0}
+        for r in records:
+            counts[r.class_name] = counts.get(r.class_name, 0) + 1
+
+        return (
+            VisionSummary(
+                total_frames_processed=1,
+                inference_fps=round(fps, 2),
+                avg_latency_ms=round(elapsed_ms, 2),
+                backend="ultralytics",
+                model_name=Path(self.model_path_str).name,
+                can_detect_aerial_buildings=self.can_detect_aerial_buildings,
+                capability_notice=self.capability_notice,
+                counts_by_class=counts,
+                annotated_media_path=str(out_path),
+                detections=records,
+                data_origin=data_origin,
+            ),
+            out_path,
+        )
+
+    def detect_video(
+        self,
+        video_path: str | Path,
+        imgsz: int = config.DEFAULT_IMGSZ,
+        conf: float = config.DEFAULT_CONF_THRESHOLD,
+        iou: float = config.DEFAULT_IOU_THRESHOLD,
+        frame_stride: int = config.DEFAULT_FRAME_STRIDE,
+        max_frames: int = 300,
+        data_origin: DataOrigin = DataOrigin.REAL,
+        output_dir: str | Path | None = None,
+    ) -> tuple[VisionSummary, Optional[Path]]:
+        p = Path(video_path)
+        if self.model is None:
+            return (
+                VisionSummary(
+                    model_name=self.model_path_str,
+                    can_detect_aerial_buildings=self.can_detect_aerial_buildings,
+                    capability_notice=self.capability_notice,
+                    data_origin=data_origin,
+                    warnings=[self.load_error or "Model not loaded"],
+                ),
+                None,
+            )
+        cap = cv2.VideoCapture(str(p))
+        if not cap.isOpened():
+            return (
+                VisionSummary(
+                    model_name=self.model_path_str,
+                    can_detect_aerial_buildings=self.can_detect_aerial_buildings,
+                    capability_notice=self.capability_notice,
+                    data_origin=data_origin,
+                    warnings=[f"Could not open video: {p.name}"],
+                ),
+                None,
+            )
+
+        fps_in = cap.get(cv2.CAP_PROP_FPS) or 10.0
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
+
+        out_dir = Path(output_dir) if output_dir else config.ANNOTATED_DIR
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / f"annotated_{p.stem}.mp4"
+        writer = cv2.VideoWriter(
+            str(out_path), cv2.VideoWriter_fourcc(*"mp4v"), max(1.0, fps_in / max(1, frame_stride)), (w, h)
+        )
+
+        all_records: list[DetectionRecord] = []
+        processed = 0
+        frame_idx = 0
+        t_start = time.perf_counter()
+        base_ts = datetime.now(timezone.utc).isoformat()
+
+        while frame_idx < max_frames:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if frame_idx % max(1, frame_stride) == 0:
+                recs = self._infer_frame(
+                    frame, p.name, frame_idx, base_ts, imgsz, conf, iou, data_origin, "vid"
+                )
+                all_records.extend(recs)
+                writer.write(_draw_detections(frame, recs))
+                processed += 1
+            frame_idx += 1
+
+        cap.release()
+        writer.release()
+
+        total_sec = max(1e-4, time.perf_counter() - t_start)
+        inf_fps = processed / total_sec if processed else 0.0
+        avg_ms = (total_sec * 1000.0 / processed) if processed else 0.0
+
+        counts = {"person": 0, "vehicle": 0, "building": 0}
+        for r in all_records:
+            counts[r.class_name] = counts.get(r.class_name, 0) + 1
+
+        return (
+            VisionSummary(
+                total_frames_processed=processed,
+                inference_fps=round(inf_fps, 2),
+                avg_latency_ms=round(avg_ms, 2),
+                backend="ultralytics",
+                model_name=Path(self.model_path_str).name,
+                can_detect_aerial_buildings=self.can_detect_aerial_buildings,
+                capability_notice=self.capability_notice,
+                counts_by_class=counts,
+                annotated_media_path=str(out_path),
+                detections=all_records,
+                data_origin=data_origin,
+            ),
+            out_path,
+        )
