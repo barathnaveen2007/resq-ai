@@ -14,6 +14,10 @@ def test_validate_dataset_reports_acquired_preview_and_candidate_sources():
     assert report["annotations"]["record_count"] == 0
     assert report["ground_truth"]["record_count"] == 0
     assert report["missing_files"] == []
+    assert report["readiness"]["real_image_target"]["current"] == 1
+    assert report["readiness"]["real_image_target"]["met"] is False
+    assert report["readiness"]["real_video_target"]["met"] is False
+    assert report["readiness"]["verified_ground_truth_target"]["met"] is False
 
     sources = {source["dataset_id"]: source for source in report["sources"]}
     assert sources["floodnet"]["status"] == "partial_download"

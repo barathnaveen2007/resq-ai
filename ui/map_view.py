@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 
 import folium
+import pandas as pd
 import streamlit as st
 from streamlit_folium import st_folium
 
@@ -15,6 +16,68 @@ _ROUTE_COLORS = {
     "partially_blocked": "#FFC31F",
     "blocked": "#FF3B3B",
 }
+
+
+def _format_location(lat: float, lon: float) -> str:
+    return f"{lat:.6f}, {lon:.6f}"
+
+
+def map_accessibility_rows(report: MissionReport) -> list[dict[str, str]]:
+    """Return a text alternative for map features and their coordinate status."""
+    rows: list[dict[str, str]] = []
+    for detection in report.vision.detections:
+        location = (
+            _format_location(detection.lat, detection.lon)
+            if detection.coord_status in (CoordStatus.ESTIMATED, CoordStatus.VERIFIED)
+            and detection.lat is not None
+            and detection.lon is not None
+            else "Coordinates unavailable"
+        )
+        rows.append(
+            {
+                "Feature": f"Detection {detection.id}",
+                "Type": detection.class_name,
+                "Status": detection.coord_status.value.upper(),
+                "Location": location,
+            }
+        )
+    for facility in report.geospatial.facilities:
+        rows.append(
+            {
+                "Feature": facility.name,
+                "Type": facility.facility_type,
+                "Status": "PROVIDED",
+                "Location": _format_location(facility.lat, facility.lon),
+            }
+        )
+    for route in report.geospatial.routes:
+        path_coordinates = "; ".join(
+            _format_location(coordinate[1], coordinate[0])
+            for coordinate in route.coordinates
+            if len(coordinate) >= 2
+        )
+        rows.append(
+            {
+                "Feature": route.name,
+                "Type": "Road",
+                "Status": route.status.upper(),
+                "Location": path_coordinates or "No path coordinates available",
+            }
+        )
+    flood = report.damage.flood_assessment
+    if flood and flood.flood_polygons_geojson:
+        area_summary = f"Estimated flooded area: {flood.flooded_area_pct:.1f}% of imagery"
+        if flood.flooded_area_m2 is not None:
+            area_summary += f" ({flood.flooded_area_m2:.1f} m²)"
+        rows.append(
+            {
+                "Feature": "Estimated flood extent",
+                "Type": "Flood overlay",
+                "Status": flood.data_origin.value.upper(),
+                "Location": area_summary,
+            }
+        )
+    return rows
 
 
 def build_disaster_map(
@@ -39,7 +102,7 @@ def build_disaster_map(
         else [13.0110, 80.2420]
     )
 
-    m = folium.Map(location=center, zoom_start=15, tiles="CartoDB dark_matter", control_scale=True)
+    m = folium.Map(location=center, zoom_start=15, tiles="OpenStreetMap", control_scale=True)
 
     # Flood overlay
     flood = report.damage.flood_assessment
@@ -140,3 +203,13 @@ def render_map_hero(report: MissionReport) -> None:
         f"Map legend: Solid ring = VERIFIED | Dashed ring = ESTIMATED | "
         f"{unavail} detection(s) with UNAVAILABLE coordinates omitted from map (listed in table)."
     )
+    if st.checkbox("Show map data in table form", key="map_text_alternative"):
+        st.caption(
+            "Text alternative for detections, facilities, and road path coordinates. "
+            "Unavailable detection coordinates are shown explicitly."
+        )
+        rows = map_accessibility_rows(report)
+        if rows:
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        else:
+            st.info("No mapped features are available.")

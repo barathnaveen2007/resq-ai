@@ -3,13 +3,12 @@
 Built for **PromptWars × TechSpark** (aligned with ISRO Disaster Management Support Programme workflows).
 
 ## Key Capabilities
-1. **Multimodal Ingestion & Validation** (`ingest/`): UAV images/videos, pre/post temporal imagery, EXIF, DJI-style `.srt`, JSON/CSV telemetry, GeoJSON infrastructure layers, and ground-truth checkpoints.
-2. **Edge-Ready Computer Vision** (`vision/`): Ultralytics YOLO (`yolov8n.pt` or custom `AERIAL_MODEL_PATH`) + ONNX export & ONNX Runtime inference with FPS reporting. Explicitly discloses that COCO weights cannot detect aerial buildings and never fabricates them.
-3. **Photogrammetric Georeferencing** (`geo/`): Pinhole ray -> attitude rotation -> ground-plane intersection -> ENU/WGS84 via `pyproj`. Missing metadata returns `coord_status="unavailable"` with `lat=None, lon=None`. Evaluates mean/median/RMSE/max error and `% <= 10 m` against ground truth.
-4. **Damage & Flood Assessment** (`assessment/`): Deterministic RGB/HSV flood heuristic (`ESTIMATED`), two-timestamp change detection, and transparent weighted severity scoring (`Low`/`Moderate`/`High`/`Critical`) with an evidence table.
-5. **Geospatial Intelligence** (`geo/spatial_analysis.py`): Nearest hospitals/shelters, population exposure, and road accessibility intersected against flood polygons (with clearly labelled `SAMPLE` fallback layers).
-6. **6-Agent Pydantic Orchestrator** (`agents/`): Vision, Geolocation, Damage Assessment, Geospatial Intelligence, Emergency Response, and Report Generation agents using Groq LLM (`GROQ_API_KEY`) or deterministic `"Rule-based fallback (not an autonomous AI agent)"`.
-7. **Command Center UI & Exports** (`ui/`, `exports/`): Hybrid Glassmorphism + Bento Box dark navy dashboard, Folium map, Plotly charts, human-in-the-loop approval controls (never auto-dispatches), and JSON/CSV/GeoJSON/Markdown/PDF exports.
+1. **UAV analysis and satellite imagery support** (`ingest/`, `app.py`): Upload UAV/drone images and video or satellite imagery (JPEG/PNG/TIFF), with optional pre/post imagery, EXIF, DJI-style `.srt`, JSON/CSV telemetry, GeoJSON infrastructure layers, and ground-truth checkpoints.
+2. **Object detection** (`vision/`): Ultralytics YOLO (`yolov8n.pt` or custom `AERIAL_MODEL_PATH`) detects people and vehicles; custom aerial weights are needed for reliable building detection. Missing-model demo boxes are explicitly labelled simulated and are not presented as predictions. ONNX export/runtime provides edge inference with FPS reporting.
+3. **Damage assessment** (`assessment/`): Image-based affected-area estimation, deterministic RGB/HSV flood heuristic (`ESTIMATED`), two-timestamp change detection, and transparent weighted severity scoring (`Low`/`Moderate`/`High`/`Critical`) with an evidence table.
+4. **Geospatial intelligence** (`geo/`): Photogrammetric georeferencing, nearby hospitals/shelters, population exposure, road accessibility, and a Folium impact map. Missing metadata stays unavailable; fallback GIS layers are labelled `SAMPLE`.
+5. **Agentic response planning** (`agents/`): Six Pydantic agents for vision, geolocation, damage assessment, geospatial intelligence, emergency response, and report generation, using Groq LLM (`GROQ_API_KEY`) or deterministic rule-based fallback. Recommendations require human approval; no automatic dispatch.
+6. **Command Center UI & exports** (`ui/`, `exports/`): Image-analysis upload, annotated detection previews, structured JSON disaster assessment, impact visualization, Plotly charts, and JSON/CSV/GeoJSON/Markdown/PDF exports.
 
 ## Quickstart
 ```powershell

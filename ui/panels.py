@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -30,8 +31,9 @@ def render_top_bar(report: MissionReport) -> None:
     )
     st.markdown(
         f'<div class="resq-tile elev-2" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
-        f'<div><div style="font-size:1.25rem;font-weight:700;">{radar_svg}RESQ AI — {report.mission_name}</div>'
-        f'<div class="resq-tile-sub mono">Mission {report.mission_id} | {report.generated_at}</div></div>'
+        f'<div><h1 style="font-size:1.25rem;font-weight:700;margin:0;">'
+        f'{radar_svg}RESQ AI — {html.escape(report.mission_name)}</h1>'
+        f'<div class="resq-tile-sub mono">Mission {html.escape(report.mission_id)} | {html.escape(report.generated_at)}</div></div>'
         f'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">'
         f'{badge(report.data_origin.value.upper(), report.data_origin.value)}'
         f'{badge(report.emergency_plan.ai_mode_summary, "fallback" if "fallback" in report.emergency_plan.ai_mode_summary.lower() else "real")}'
@@ -60,7 +62,18 @@ def render_kpi_row(report: MissionReport) -> None:
             unsafe_allow_html=True,
         )
     with c4:
-        b_note = "Aerial weights active" if report.vision.can_detect_aerial_buildings else "COCO: requires aerial weights"
+        simulated_buildings = sum(
+            detection.class_name == "building"
+            and detection.data_origin.value == "simulated"
+            for detection in report.vision.detections
+        )
+        b_note = (
+            f"{simulated_buildings} simulated demo markers"
+            if simulated_buildings
+            else "Aerial weights active"
+            if report.vision.can_detect_aerial_buildings
+            else "COCO: requires aerial weights"
+        )
         st.markdown(
             kpi("Buildings", str(cnt.get("building", 0)), b_note, "#2ED47A", "🏢", report.vision.data_origin.value.upper()),
             unsafe_allow_html=True,
@@ -72,7 +85,7 @@ def render_priority_and_recommendations(
 ) -> None:
     st.markdown(
         tile(
-            "AI Emergency Recommendations",
+            "Agentic Disaster Assessment",
             "Recommendation only, human decision required — no auto-dispatch",
             origin_badge=report.emergency_plan.data_origin.value.upper(),
         ),
@@ -93,14 +106,81 @@ def render_priority_and_recommendations(
             st.caption(f"Reason: {rec.reason} | Action: {rec.suggested_action}")
             st.caption(f"Evidence: {', '.join(rec.supporting_evidence)} | Limits: {rec.limitations}")
             b1, b2, b3 = st.columns([1, 1, 2])
-            if b1.button("Approve", key=f"app_{rec.id}"):
+            if b1.button(
+                "Approve",
+                key=f"app_{rec.id}",
+                help=f"Approve recommendation: {rec.title}",
+            ):
                 approval_state[rec.id] = "approved"
                 st.rerun()
-            if b2.button("Reject", key=f"rej_{rec.id}"):
+            if b2.button(
+                "Reject",
+                key=f"rej_{rec.id}",
+                help=f"Reject recommendation: {rec.title}",
+            ):
                 approval_state[rec.id] = "rejected"
                 st.rerun()
             b3.markdown(f"**Decision:** `{approval_state.get(rec.id, dec).upper()}`")
             st.divider()
+
+
+def render_assessment_report(report: MissionReport) -> None:
+    counts = report.vision.counts_by_class
+    flood = report.damage.flood_assessment
+    simulated_count = sum(
+        detection.data_origin.value == "simulated"
+        for detection in report.vision.detections
+    )
+    real_count = len(report.vision.detections) - simulated_count
+    affected_pct = flood.flooded_area_pct if flood is not None else None
+    if affected_pct is None:
+            affected_area = "Unknown"
+    elif affected_pct >= 25:
+            affected_area = "High"
+    elif affected_pct >= 10:
+            affected_area = "Moderate"
+    elif affected_pct > 0:
+            affected_area = "Low"
+    else:
+            affected_area = "Not identified"
+
+    priorities = {"Low": 0, "Moderate": 1, "High": 2, "Critical": 3}
+    priority = max(
+            (rec.priority.value for rec in report.emergency_plan.recommendations),
+            key=lambda value: priorities[value],
+            default=report.damage.severity_level.value,
+    )
+    assessment = {
+            "people": counts.get("person", 0),
+            "vehicles": counts.get("vehicle", 0),
+            "buildings": counts.get("building", 0),
+            "affected_area": affected_area,
+            "estimated_affected_area_pct": affected_pct,
+            "risk_level": report.damage.severity_level.value,
+            "priority": priority,
+            "detection_source": (
+                "MIXED"
+                if simulated_count and real_count
+                else "SIMULATED"
+                if simulated_count
+                else report.vision.data_origin.value.upper()
+            ),
+            "simulated_objects": simulated_count,
+    }
+
+    st.subheader("Structured Disaster Assessment")
+    if simulated_count:
+            st.warning(
+                f"{simulated_count} demo marker(s) are simulated and are not model predictions."
+            )
+    st.json(assessment)
+    if flood is not None and flood.flood_overlay_path:
+            st.caption(
+                f"Affected area estimate: {affected_pct:.1f}% of the image "
+                f"({flood.data_origin.value.upper()}; {flood.method_name})."
+            )
+    else:
+            st.caption("Affected zone is an image-based estimate; geospatial boundaries need image coordinates.")
 
 
 def render_severity_evidence_chart(report: MissionReport) -> None:
@@ -301,10 +381,11 @@ def render_dashboard(
     sample_data_banner(report.using_sample_data)
     render_kpi_row(report)
     st.markdown(animated_visual_modes(), unsafe_allow_html=True)
+    render_assessment_report(report)
 
     col_map, col_rec = st.columns([8, 4])
     with col_map:
-        st.subheader("Geospatial Command Map")
+        st.subheader("Geospatial Impact Visualization")
         render_map_hero(report)
     with col_rec:
         render_priority_and_recommendations(report, approval_state)

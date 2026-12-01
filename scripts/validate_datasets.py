@@ -164,8 +164,22 @@ def validate_dataset(data_root: Path = DEFAULT_DATA_ROOT) -> dict[str, Any]:
         }
 
     sources, missing_source_assets = _read_sources(data_root)
+    source_statuses = Counter(source.get("status", "") for source in sources)
+    image_count = len(image_paths)
+    video_count = len(video_paths)
+    ground_truth_count = inspect_group(ground_truth_paths)["record_count"]
+    annotation_count = inspect_group(annotation_paths)["record_count"]
+    readiness = {
+        "real_image_target": {"minimum": 10, "maximum": 20, "current": image_count, "met": 10 <= image_count <= 20},
+        "real_video_target": {"minimum": 1, "current": video_count, "met": video_count >= 1},
+        "source_annotations_target": {"minimum": 1, "current": annotation_count, "met": annotation_count >= 1},
+        "verified_ground_truth_target": {"minimum": 1, "current": ground_truth_count, "met": ground_truth_count >= 1},
+        "missing_registered_assets": len(missing_source_assets),
+        "source_statuses": dict(sorted(source_statuses.items())),
+    }
     return {
         "data_root": str(data_root),
+        "readiness": readiness,
         "images": {
             "count": len(image_paths),
             "decoded_count": len(image_details),

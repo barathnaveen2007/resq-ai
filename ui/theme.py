@@ -433,6 +433,12 @@ section[data-testid="stSidebar"] {
     animation: none !important;
     transition: none !important;
   }
+  .resq-tile:hover,
+  .resq-kpi:hover,
+  .stButton > button:hover,
+  .stTabs [data-baseweb="tab"]:hover {
+    transform: none !important;
+  }
   .resq-radar-icon animateTransform {
     display: none;
   }

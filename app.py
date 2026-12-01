@@ -44,7 +44,11 @@ from ingest.validators import (
 )
 from sample_data.sample_scenario import build_sample_mission_report
 from ui.panels import render_dashboard
-from vision.detector import DisasterDetector
+from vision.detector import (
+    DisasterDetector,
+    add_simulated_building_demo_markers,
+    build_simulated_demo_vision,
+)
 from vision.onnx_edge import benchmark_onnx_fps, export_to_onnx
 
 st.set_page_config(page_title=config.APP_TITLE, page_icon="🛰", layout="wide")
@@ -240,6 +244,11 @@ def _run_pipeline_from_uploads(
             vision, _ = detector.detect_image(
                 p_path, imgsz=imgsz, conf=conf, data_origin=DataOrigin.REAL
             )
+            if detector.model is None:
+                vision = build_simulated_demo_vision(p_path)
+                st.warning(
+                    "No detection model is available. Showing clearly labelled simulated demo detections."
+                )
 
         if capture_start is not None:
             if is_video:
@@ -318,6 +327,8 @@ def _run_pipeline_from_uploads(
             vision.detections, gt_points, target_error_m=config.GEOREF_TARGET_ERROR_M, data_origin=DataOrigin.REAL
         )
         vision = vision.model_copy(update={"detections": verified_dets})
+        if not is_video and detector.model is not None and not detector.can_detect_aerial_buildings:
+            vision = add_simulated_building_demo_markers(vision, p_path)
 
         # Flood & Change detection
         pose, _ = metadata_list[0].to_pose_if_complete() if metadata_list else (None, [])
@@ -407,7 +418,9 @@ def main() -> None:
                 st.session_state["extra_media"] = {}
                 st.rerun()
         else:
-            primary_file = st.file_uploader("UAV Image / Video", type=["jpg", "jpeg", "png", "tif", "tiff", "mp4", "mov", "avi"])
+            st.subheader("Satellite / Drone Image Analysis")
+            st.caption("Upload satellite imagery or a UAV/drone image or video for assessment.")
+            primary_file = st.file_uploader("Upload Satellite / Drone Image or Video", type=["jpg", "jpeg", "png", "tif", "tiff", "mp4", "mov", "avi"])
             pre_file = st.file_uploader("Pre-Disaster Image (Optional)", type=["jpg", "jpeg", "png"])
             meta_files = st.file_uploader(
                 "Telemetry / Metadata (NMEA, JSON, CSV, or DJI SRT)",

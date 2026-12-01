@@ -41,7 +41,8 @@ def _draw_detections(frame: np.ndarray, records: list[DetectionRecord]) -> np.nd
         x1, y1, x2, y2 = [int(round(v)) for v in rec.bbox_xyxy]
         color = CLASS_COLORS.get(rec.class_name, (230, 230, 230))
         cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
-        label = f"{rec.class_name} {rec.confidence:.2f}"
+        origin_label = " SIM" if rec.data_origin == DataOrigin.SIMULATED else ""
+        label = f"{rec.class_name}{origin_label} {rec.confidence:.2f}"
         (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
         cv2.rectangle(annotated, (x1, max(0, y1 - th - 8)), (x1 + tw + 6, y1), color, -1)
         cv2.putText(
@@ -55,6 +56,159 @@ def _draw_detections(frame: np.ndarray, records: list[DetectionRecord]) -> np.nd
             cv2.LINE_AA,
         )
     return annotated
+
+
+def build_simulated_demo_vision(
+    image_path: str | Path, output_dir: str | Path | None = None
+) -> VisionSummary:
+    """Create clearly labelled demo-only detections when no model is available."""
+    p = Path(image_path)
+    frame = cv2.imread(str(p))
+    if frame is None:
+        raise ValueError(f"Could not read image for simulated demo detections: {p.name}")
+
+    height, width = frame.shape[:2]
+    boxes = [
+        ("person", 0.12, 0.20, 0.22, 0.48),
+        ("person", 0.43, 0.17, 0.53, 0.45),
+        ("person", 0.72, 0.23, 0.82, 0.51),
+        ("vehicle", 0.24, 0.57, 0.44, 0.73),
+        ("vehicle", 0.57, 0.59, 0.82, 0.77),
+        ("building", 0.04, 0.06, 0.28, 0.28),
+        ("building", 0.34, 0.04, 0.61, 0.25),
+        ("building", 0.67, 0.04, 0.95, 0.28),
+        ("building", 0.04, 0.76, 0.31, 0.97),
+    ]
+    timestamp = datetime.now(timezone.utc).isoformat()
+    records = [
+        DetectionRecord(
+            id=f"demo-{index:02d}",
+            source_file=p.name,
+            timestamp=timestamp,
+            timestamp_source="inference",
+            class_name=class_name,
+            confidence=0.5,
+            bbox_xyxy=[
+                round(x1 * width, 2),
+                round(y1 * height, 2),
+                round(x2 * width, 2),
+                round(y2 * height, 2),
+            ],
+            coord_status=CoordStatus.UNAVAILABLE,
+            coord_reason="Simulated demo detection; no model was available.",
+            data_origin=DataOrigin.SIMULATED,
+        )
+        for index, (class_name, x1, y1, x2, y2) in enumerate(boxes, start=1)
+    ]
+
+    overlay = frame.copy()
+    affected_zone = np.array(
+        [
+            [int(width * 0.08), int(height * 0.66)],
+            [int(width * 0.94), int(height * 0.58)],
+            [int(width * 0.96), int(height * 0.95)],
+            [int(width * 0.12), int(height * 0.96)],
+        ],
+        dtype=np.int32,
+    )
+    cv2.fillPoly(overlay, [affected_zone], (40, 45, 220))
+    annotated = cv2.addWeighted(overlay, 0.22, frame, 0.78, 0)
+    annotated = _draw_detections(annotated, records)
+    cv2.putText(
+        annotated,
+        "SIMULATED AFFECTED ZONE",
+        (max(8, int(width * 0.08)), max(22, int(height * 0.70))),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        max(0.45, min(width, height) / 900),
+        (255, 255, 255),
+        2,
+        cv2.LINE_AA,
+    )
+
+    out_dir = Path(output_dir) if output_dir else config.ANNOTATED_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"demo_annotated_{p.stem}.jpg"
+    if not cv2.imwrite(str(out_path), annotated):
+        raise OSError(f"Could not write simulated demo annotation: {out_path}")
+
+    return VisionSummary(
+        total_frames_processed=1,
+        backend="simulated-demo",
+        model_name="demo-fallback",
+        capability_notice="SIMULATED demo boxes shown because no detection model was available.",
+        counts_by_class={"person": 3, "vehicle": 2, "building": 4},
+        annotated_media_path=str(out_path),
+        detections=records,
+        data_origin=DataOrigin.SIMULATED,
+        warnings=["SIMULATED demo detections; these are not model predictions."],
+    )
+
+
+def add_simulated_building_demo_markers(
+    vision: VisionSummary,
+    image_path: str | Path,
+    output_dir: str | Path | None = None,
+) -> VisionSummary:
+    """Add visibly simulated building markers when active weights lack that class."""
+    if vision.can_detect_aerial_buildings:
+        return vision
+
+    p = Path(image_path)
+    frame = cv2.imread(str(p))
+    if frame is None:
+        raise ValueError(f"Could not read image for simulated building markers: {p.name}")
+    height, width = frame.shape[:2]
+    timestamp = datetime.now(timezone.utc).isoformat()
+    boxes = [
+        (0.04, 0.06, 0.28, 0.28),
+        (0.34, 0.04, 0.61, 0.25),
+        (0.67, 0.04, 0.95, 0.28),
+        (0.04, 0.76, 0.31, 0.97),
+    ]
+    buildings = [
+        DetectionRecord(
+            id=f"demo-building-{index:02d}",
+            source_file=p.name,
+            timestamp=timestamp,
+            timestamp_source="inference",
+            class_name="building",
+            confidence=0.5,
+            bbox_xyxy=[
+                round(x1 * width, 2),
+                round(y1 * height, 2),
+                round(x2 * width, 2),
+                round(y2 * height, 2),
+            ],
+            coord_status=CoordStatus.UNAVAILABLE,
+            coord_reason="Simulated building demo marker; active weights do not detect aerial buildings.",
+            data_origin=DataOrigin.SIMULATED,
+        )
+        for index, (x1, y1, x2, y2) in enumerate(boxes, start=1)
+    ]
+    records = [*vision.detections, *buildings]
+    out_dir = Path(output_dir) if output_dir else config.ANNOTATED_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"annotated_{p.stem}_demo_buildings.jpg"
+    if not cv2.imwrite(str(out_path), _draw_detections(frame, records)):
+        raise OSError(f"Could not write simulated building annotations: {out_path}")
+
+    counts = dict(vision.counts_by_class)
+    counts["building"] = len(buildings)
+    warnings = [
+        *vision.warnings,
+        "SIMULATED building demo markers; active weights cannot detect aerial buildings.",
+    ]
+    return vision.model_copy(
+        update={
+            "counts_by_class": counts,
+            "annotated_media_path": str(out_path),
+            "detections": records,
+            "capability_notice": (
+                "People/vehicles use model predictions; building boxes are simulated demo markers."
+            ),
+            "warnings": warnings,
+        }
+    )
 
 
 class DisasterDetector:
