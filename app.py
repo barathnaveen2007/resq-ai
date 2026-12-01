@@ -201,6 +201,7 @@ def _run_pipeline_from_uploads(
     conf: float,
     frame_stride: int,
     use_llm: bool,
+    vision_backend: str = "ultralytics",
     capture_start_utc: str = "",
 ) -> tuple[MissionReport | None, dict[str, Any]]:
     extra_media: dict[str, Any] = {}
@@ -235,19 +236,22 @@ def _run_pipeline_from_uploads(
             st.error(msg)
             return None, extra_media
 
-        detector = DisasterDetector()
+        detector = DisasterDetector(backend=vision_backend)
         if is_video:
             vision, _ = detector.detect_video(
                 p_path, imgsz=imgsz, conf=conf, frame_stride=frame_stride, data_origin=DataOrigin.REAL
             )
+            if not detector.is_ready:
+                st.warning(detector.load_error or "No detection model is available for this video.")
         else:
             vision, _ = detector.detect_image(
                 p_path, imgsz=imgsz, conf=conf, data_origin=DataOrigin.REAL
             )
-            if detector.model is None:
+            if not detector.is_ready:
                 vision = build_simulated_demo_vision(p_path)
                 st.warning(
-                    "No detection model is available. Showing clearly labelled simulated demo detections."
+                    f"{detector.load_error or 'No detection model is available.'} "
+                    "Showing clearly labelled simulated demo detections."
                 )
 
         if capture_start is not None:
@@ -327,7 +331,7 @@ def _run_pipeline_from_uploads(
             vision.detections, gt_points, target_error_m=config.GEOREF_TARGET_ERROR_M, data_origin=DataOrigin.REAL
         )
         vision = vision.model_copy(update={"detections": verified_dets})
-        if not is_video and detector.model is not None and not detector.can_detect_aerial_buildings:
+        if not is_video and detector.is_ready and not detector.can_detect_aerial_buildings:
             vision = add_simulated_building_demo_markers(vision, p_path)
 
         # Flood & Change detection
@@ -410,6 +414,15 @@ def main() -> None:
         imgsz = st.select_slider("Inference Size (px)", options=[320, 640], value=640)
         conf = st.slider("Confidence Threshold", 0.10, 0.90, 0.25, 0.05)
         frame_stride = st.slider("Video Frame Stride", 1, 30, 5, 1)
+        vision_backend = st.selectbox(
+            "Inference Backend",
+            ["Ultralytics", "ONNX Runtime (CPU)"],
+            help=(
+                "ONNX mode runs uploaded media on CPU using ONNX_MODEL_PATH and its exported input size. "
+                "The inference-size slider applies to Ultralytics."
+            ),
+        )
+        backend_key = "onnx" if vision_backend == "ONNX Runtime (CPU)" else "ultralytics"
         use_llm = st.checkbox("Enable Groq LLM (if GROQ_API_KEY set)", value=True)
 
         if mode == "Sample Disaster Scenario (SAMPLE)":
@@ -444,8 +457,18 @@ def main() -> None:
                 else:
                     with st.spinner("Running Vision, Georef, Damage & Multi-Agent pipeline..."):
                         rep, extra = _run_pipeline_from_uploads(
-                            mission_name, primary_file, pre_file, meta_files, geojson_file, gt_file,
-                            imgsz, conf, frame_stride, use_llm, capture_start_utc,
+                            mission_name=mission_name,
+                            primary_file=primary_file,
+                            pre_file=pre_file,
+                            meta_files=meta_files,
+                            geojson_file=geojson_file,
+                            gt_file=gt_file,
+                            imgsz=imgsz,
+                            conf=conf,
+                            frame_stride=frame_stride,
+                            use_llm=use_llm,
+                            vision_backend=backend_key,
+                            capture_start_utc=capture_start_utc,
                         )
                         if rep is not None:
                             st.session_state["mission_report"] = rep

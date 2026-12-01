@@ -84,6 +84,38 @@ def test_unsupported_building_class_gets_explicit_simulated_markers(tmp_path: Pa
     assert Path(summary.annotated_media_path).exists()
 
 
+def test_onnx_inference_decodes_channel_first_output_and_scales_boxes(tmp_path: Path):
+    class Input:
+        name = "images"
+        shape = [1, 3, 100, 100]
+
+    class Session:
+        def get_inputs(self):
+            return [Input()]
+
+        def get_modelmeta(self):
+            class ModelMetadata:
+                custom_metadata_map = {"names": "{0: 'person'}"}
+
+            return ModelMetadata()
+
+        def run(self, _outputs, _inputs):
+            return [np.array([[[50.0], [50.0], [20.0], [10.0], [0.9]]], dtype=np.float32)]
+
+    model_path = tmp_path / "model.onnx"
+    model_path.touch()
+    predictions = infer_onnx_image(
+        model_path,
+        np.zeros((100, 200, 3), dtype=np.uint8),
+        imgsz=640,
+        session=Session(),
+    )
+
+    assert len(predictions) == 1
+    assert predictions[0]["class_id"] == 0
+    assert predictions[0]["bbox_xyxy"] == [80.0, 45.0, 120.0, 55.0]
+
+
 def test_onnx_export_and_inference(tmp_path: Path):
     onnx_out = tmp_path / "test_yolo.onnx"
     exported, msg = export_to_onnx(output_path=onnx_out, imgsz=320)
@@ -96,3 +128,25 @@ def test_onnx_export_and_inference(tmp_path: Path):
     dummy_bgr = np.zeros((320, 320, 3), dtype=np.uint8)
     preds = infer_onnx_image(exported, dummy_bgr, imgsz=320)
     assert isinstance(preds, list)
+
+    detector = DisasterDetector(model_path=str(exported), backend="onnx")
+    assert detector.is_ready
+    image_path = tmp_path / "onnx_input.jpg"
+    import cv2
+
+    assert cv2.imwrite(str(image_path), dummy_bgr)
+    image_summary, annotated_image = detector.detect_image(
+        image_path, imgsz=640, output_dir=tmp_path
+    )
+    assert image_summary.backend == "onnxruntime-cpu"
+    assert image_summary.total_frames_processed == 1
+    assert annotated_image is not None and annotated_image.exists()
+
+    video_summary, annotated_video = detector.detect_video(
+        "sample_data/sample_uav_clip.mp4",
+        frame_stride=5,
+        output_dir=tmp_path,
+    )
+    assert video_summary.backend == "onnxruntime-cpu"
+    assert video_summary.total_frames_processed >= 1
+    assert annotated_video is not None and annotated_video.exists()

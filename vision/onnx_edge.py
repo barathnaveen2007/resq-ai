@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import time
 from pathlib import Path
 from typing import Any
@@ -76,26 +77,66 @@ def benchmark_onnx_fps(
         return {"ok": False, "error": str(exc), "fps": 0.0}
 
 
+def load_onnx_session(onnx_path: str | Path) -> tuple[ort.InferenceSession, dict[int, str]]:
+    """Load a CPU ONNX session and its exported class-name metadata."""
+    path = Path(onnx_path)
+    if not path.exists():
+        raise FileNotFoundError(f"ONNX model not found: {path}")
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    names = _read_class_names(session)
+    if not names:
+        raise ValueError(f"ONNX model does not include class-name metadata: {path.name}")
+    return session, names
+
+
+def _read_class_names(session: ort.InferenceSession) -> dict[int, str]:
+    raw_names = session.get_modelmeta().custom_metadata_map.get("names")
+    if not raw_names:
+        return {}
+    try:
+        parsed_names = ast.literal_eval(raw_names)
+        return {int(class_id): str(name) for class_id, name in parsed_names.items()}
+    except (ValueError, SyntaxError, AttributeError) as exc:
+        raise ValueError("Invalid ONNX class-name metadata.") from exc
+
+
 def infer_onnx_image(
     onnx_path: str | Path,
     image_bgr: np.ndarray,
     conf: float = config.DEFAULT_CONF_THRESHOLD,
     iou: float = config.DEFAULT_IOU_THRESHOLD,
     imgsz: int = config.DEFAULT_IMGSZ,
+    session: ort.InferenceSession | None = None,
 ) -> list[dict[str, Any]]:
     """Run ONNX Runtime object detection on a BGR image with NMS."""
     p = Path(onnx_path)
     if not p.exists() or image_bgr is None or image_bgr.size == 0:
         return []
     h, w = image_bgr.shape[:2]
-    resized = cv2.resize(image_bgr, (imgsz, imgsz))
+    sess = session or ort.InferenceSession(str(p), providers=["CPUExecutionProvider"])
+    input_shape = sess.get_inputs()[0].shape
+    input_h = input_shape[-2] if isinstance(input_shape[-2], int) else imgsz
+    input_w = input_shape[-1] if isinstance(input_shape[-1], int) else imgsz
+    resized = cv2.resize(image_bgr, (input_w, input_h))
     rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
     tensor = np.transpose(rgb, (2, 0, 1))[None, ...]
 
-    sess = ort.InferenceSession(str(p), providers=["CPUExecutionProvider"])
     inp_name = sess.get_inputs()[0].name
-    outputs = sess.run(None, {inp_name: tensor})[0]  # (1, 4+C, N)
-    preds = np.squeeze(outputs, axis=0).T  # (N, 4+C)
+    outputs = sess.run(None, {inp_name: tensor})[0]
+    preds = np.squeeze(outputs, axis=0)
+    if preds.ndim != 2:
+        raise ValueError(f"Unsupported ONNX detector output shape: {outputs.shape}")
+    names = _read_class_names(sess)
+    feature_count = 4 + len(names) if names else None
+    if feature_count is not None:
+        if preds.shape[0] == feature_count:
+            preds = preds.T
+        elif preds.shape[1] != feature_count:
+            raise ValueError(f"Unsupported ONNX detector output shape: {outputs.shape}")
+    elif preds.shape[0] < preds.shape[1]:
+        preds = preds.T
+    if preds.shape[0] == 0 or preds.shape[1] <= 4:
+        raise ValueError(f"Unsupported ONNX detector output shape: {outputs.shape}")
 
     boxes_xywh = preds[:, :4]
     class_scores = preds[:, 4:]
@@ -110,7 +151,7 @@ def infer_onnx_image(
     confs = confs[keep]
     cls_ids = cls_ids[keep]
 
-    sx, sy = w / float(imgsz), h / float(imgsz)
+    sx, sy = w / float(input_w), h / float(input_h)
     xyxy_boxes = []
     cv_boxes = []
     for (cx, cy, bw, bh) in boxes_xywh:

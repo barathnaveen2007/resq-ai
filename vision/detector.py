@@ -12,7 +12,7 @@ import numpy as np
 
 import config
 from agents.schemas import CoordStatus, DataOrigin, DetectionRecord, VisionSummary
-from vision.onnx_edge import resolve_yolo_weights
+from vision.onnx_edge import infer_onnx_image, load_onnx_session, resolve_yolo_weights
 
 COCO_VEHICLE_CLASSES = {"car", "truck", "bus", "motorcycle", "bicycle"}
 BUILDING_KEYWORDS = {"building", "house", "structure", "rooftop"}
@@ -212,21 +212,56 @@ def add_simulated_building_demo_markers(
 
 
 class DisasterDetector:
-    """YOLO-based detector for people, vehicles, and (if custom aerial weights) buildings."""
+    """Detect supported disaster classes with Ultralytics or ONNX Runtime CPU."""
 
-    def __init__(self, model_path: str | None = None) -> None:
-        self.model_path_str = (
-            model_path or config.AERIAL_MODEL_PATH or config.YOLO_MODEL_PATH
+    def __init__(self, model_path: str | None = None, backend: str = "ultralytics") -> None:
+        if backend not in {"ultralytics", "onnx"}:
+            raise ValueError(f"Unsupported vision backend: {backend}")
+        self.backend = backend
+        self.model_path_str = model_path or (
+            config.ONNX_MODEL_PATH
+            if backend == "onnx"
+            else config.AERIAL_MODEL_PATH or config.YOLO_MODEL_PATH
         )
         self.model = None
+        self.onnx_session = None
+        self.class_names: dict[int, str] = {}
         self.load_error: Optional[str] = None
         self.can_detect_aerial_buildings: bool = False
+        self.backend_name = "onnxruntime-cpu" if backend == "onnx" else "ultralytics"
         self.capability_notice: str = (
             "Standard COCO model detects people and vehicles; aerial buildings require custom aerial weights. Never faking buildings."
         )
         self._load_model()
 
+    @property
+    def is_ready(self) -> bool:
+        if self.backend == "ultralytics":
+            return self.model is not None
+        return self.onnx_session is not None
+
     def _load_model(self) -> None:
+        if self.backend == "onnx":
+            try:
+                self.onnx_session, self.class_names = load_onnx_session(self.model_path_str)
+                self.backend_name = "onnxruntime-cpu"
+                if any(
+                    any(keyword in name.lower() for keyword in BUILDING_KEYWORDS)
+                    for name in self.class_names.values()
+                ):
+                    self.can_detect_aerial_buildings = True
+                    self.capability_notice = (
+                        "ONNX model includes aerial-building classes; detection capability depends on model training."
+                    )
+                else:
+                    self.capability_notice = (
+                        "ONNX Runtime CPU model detects supported people and vehicle classes; "
+                        "aerial buildings require custom aerial weights."
+                    )
+            except Exception as exc:
+                self.load_error = f"Failed to load ONNX model ({self.model_path_str}): {exc}"
+            return
+
         try:
             from ultralytics import YOLO
 
@@ -254,27 +289,56 @@ class DisasterDetector:
         data_origin: DataOrigin,
         id_prefix: str,
     ) -> list[DetectionRecord]:
-        if self.model is None:
-            return []
-        results = self.model.predict(
-            source=frame_bgr, imgsz=imgsz, conf=conf, iou=iou, verbose=False
-        )
         records: list[DetectionRecord] = []
-        if not results:
-            return records
-        res = results[0]
-        names = getattr(res, "names", {}) or {}
-        boxes = getattr(res, "boxes", None)
-        if boxes is None:
-            return records
-        for idx, box in enumerate(boxes):
-            cls_id = int(box.cls[0].item())
-            raw_name = str(names.get(cls_id, cls_id))
+        if self.backend == "onnx":
+            if self.onnx_session is None:
+                return records
+            predictions = infer_onnx_image(
+                self.model_path_str,
+                frame_bgr,
+                conf=conf,
+                iou=iou,
+                imgsz=imgsz,
+                session=self.onnx_session,
+            )
+            detections = [
+                (
+                    idx,
+                    self.class_names.get(
+                        int(prediction["class_id"]), str(prediction["class_id"])
+                    ),
+                    prediction["bbox_xyxy"],
+                    prediction["confidence"],
+                )
+                for idx, prediction in enumerate(predictions)
+            ]
+        else:
+            if self.model is None:
+                return records
+            results = self.model.predict(
+                source=frame_bgr, imgsz=imgsz, conf=conf, iou=iou, verbose=False
+            )
+            if not results:
+                return records
+            res = results[0]
+            names = getattr(res, "names", {}) or {}
+            boxes = getattr(res, "boxes", None)
+            if boxes is None:
+                return records
+            detections = [
+                (
+                    idx,
+                    str(names.get(int(box.cls[0].item()), int(box.cls[0].item()))),
+                    [round(float(v), 2) for v in box.xyxy[0].tolist()],
+                    round(float(box.conf[0].item()), 4),
+                )
+                for idx, box in enumerate(boxes)
+            ]
+
+        for idx, raw_name, xyxy, score in detections:
             mapped = _map_class_name(raw_name, self.can_detect_aerial_buildings)
             if mapped is None:
                 continue
-            xyxy = [round(float(v), 2) for v in box.xyxy[0].tolist()]
-            score = round(float(box.conf[0].item()), 4)
             records.append(
                 DetectionRecord(
                     id=f"{id_prefix}-f{frame_index}-d{idx}",
@@ -283,7 +347,7 @@ class DisasterDetector:
                     timestamp=timestamp,
                     **{"class": mapped},
                     confidence=score,
-                    bbox_xyxy=xyxy,
+                    bbox_xyxy=[round(float(value), 2) for value in xyxy],
                     lat=None,
                     lon=None,
                     alt=None,
@@ -307,7 +371,7 @@ class DisasterDetector:
     ) -> tuple[VisionSummary, Optional[Path]]:
         p = Path(image_path)
         ts = timestamp or datetime.now(timezone.utc).isoformat()
-        if self.model is None:
+        if not self.is_ready:
             return (
                 VisionSummary(
                     model_name=self.model_path_str,
@@ -352,7 +416,7 @@ class DisasterDetector:
                 total_frames_processed=1,
                 inference_fps=round(fps, 2),
                 avg_latency_ms=round(elapsed_ms, 2),
-                backend="ultralytics",
+                backend=self.backend_name,
                 model_name=Path(self.model_path_str).name,
                 can_detect_aerial_buildings=self.can_detect_aerial_buildings,
                 capability_notice=self.capability_notice,
@@ -376,7 +440,7 @@ class DisasterDetector:
         output_dir: str | Path | None = None,
     ) -> tuple[VisionSummary, Optional[Path]]:
         p = Path(video_path)
-        if self.model is None:
+        if not self.is_ready:
             return (
                 VisionSummary(
                     model_name=self.model_path_str,
@@ -446,7 +510,7 @@ class DisasterDetector:
                 total_frames_processed=processed,
                 inference_fps=round(inf_fps, 2),
                 avg_latency_ms=round(avg_ms, 2),
-                backend="ultralytics",
+                backend=self.backend_name,
                 model_name=Path(self.model_path_str).name,
                 can_detect_aerial_buildings=self.can_detect_aerial_buildings,
                 capability_notice=self.capability_notice,
