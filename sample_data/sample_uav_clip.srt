@@ -1,0 +1,11 @@
+1
+00:00:00,000 --> 00:00:01,000
+<font size="28">FrameCnt: 1, DiffTime: 1000ms
+2026-12-01 08:15:05.000
+[iso : 100] [shutter : 1/500.0] [fnum : 280] [focal_len : 240] [latitude: 13.011000] [longitude: 80.242000] [rel_alt: 100.000 abs_alt: 108.500] [gb_yaw: 0.0] [gb_pitch: -90.0] [gb_roll: 0.0] </font>
+
+2
+00:00:01,000 --> 00:00:02,000
+<font size="28">FrameCnt: 2, DiffTime: 1000ms
+2026-12-01 08:15:06.000
+[iso : 100] [shutter : 1/500.0] [fnum : 280] [focal_len : 240] [latitude: 13.011050] [longitude: 80.242040] [rel_alt: 100.000 abs_alt: 108.500] [gb_yaw: 0.0] [gb_pitch: -90.0] [gb_roll: 0.0] </font>

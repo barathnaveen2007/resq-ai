@@ -1,0 +1,3 @@
+id,class,lat,lon,label
+gt-1,person,13.01102,80.24198,Rooftop stranded person checkpoint (SAMPLE)
+gt-2,vehicle,13.01085,80.24222,Flooded causeway vehicle checkpoint (SAMPLE)

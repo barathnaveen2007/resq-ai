@@ -1,0 +1,194 @@
+{
+  "type": "FeatureCollection",
+  "name": "RESQ_AI_SAMPLE_INFRASTRUCTURE",
+  "data_origin": "sample",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "fac-hosp-1",
+        "name": "Adyar Coastal General Hospital (SAMPLE)",
+        "feature_type": "facility",
+        "facility_type": "hospital",
+        "capacity": 240,
+        "status": "operational",
+        "data_origin": "sample"
+      },
+      "geometry": { "type": "Point", "coordinates": [80.2485, 13.0145] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "fac-hosp-2",
+        "name": "Guindy Trauma Center (SAMPLE)",
+        "feature_type": "facility",
+        "facility_type": "hospital",
+        "capacity": 180,
+        "status": "operational",
+        "data_origin": "sample"
+      },
+      "geometry": { "type": "Point", "coordinates": [80.2280, 13.0085] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "fac-shel-1",
+        "name": "Kotturpuram Relief Shelter (SAMPLE)",
+        "feature_type": "facility",
+        "facility_type": "shelter",
+        "capacity": 450,
+        "status": "operational",
+        "data_origin": "sample"
+      },
+      "geometry": { "type": "Point", "coordinates": [80.2412, 13.0168] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "fac-shel-2",
+        "name": "Besant High Ground School Shelter (SAMPLE)",
+        "feature_type": "facility",
+        "facility_type": "shelter",
+        "capacity": 320,
+        "status": "operational",
+        "data_origin": "sample"
+      },
+      "geometry": { "type": "Point", "coordinates": [80.2560, 13.0040] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "fac-infra-1",
+        "name": "Adyar 110kV Substation (SAMPLE)",
+        "feature_type": "facility",
+        "facility_type": "critical_infra",
+        "status": "at_risk",
+        "data_origin": "sample"
+      },
+      "geometry": { "type": "Point", "coordinates": [80.2430, 13.0102] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "res-boat-1",
+        "name": "NDRF Inflatable Boat Unit A (SAMPLE)",
+        "feature_type": "resource",
+        "resource_type": "rescue_boat",
+        "units": 3,
+        "status": "standby",
+        "data_origin": "sample"
+      },
+      "geometry": { "type": "Point", "coordinates": [80.2360, 13.0135] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "res-med-1",
+        "name": "Mobile Medical & Ambulance Team B (SAMPLE)",
+        "feature_type": "resource",
+        "resource_type": "medical_unit",
+        "units": 2,
+        "status": "standby",
+        "data_origin": "sample"
+      },
+      "geometry": { "type": "Point", "coordinates": [80.2480, 13.0148] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "road-1",
+        "name": "Riverbank Causeway Road (SAMPLE)",
+        "feature_type": "road",
+        "road_class": "arterial",
+        "data_origin": "sample"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [80.2385, 13.0110],
+          [80.2415, 13.0110],
+          [80.2445, 13.0110],
+          [80.2475, 13.0110]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "road-2",
+        "name": "Northern Elevated Bypass (SAMPLE)",
+        "feature_type": "road",
+        "road_class": "highway",
+        "data_origin": "sample"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [80.2350, 13.0155],
+          [80.2412, 13.0160],
+          [80.2485, 13.0145]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "road-3",
+        "name": "Southern Link Avenue (SAMPLE)",
+        "feature_type": "road",
+        "road_class": "secondary",
+        "data_origin": "sample"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [80.2380, 13.0080],
+          [80.2430, 13.0082],
+          [80.2520, 13.0055]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "pop-1",
+        "name": "Low-Lying Riverbank Ward 14 (SAMPLE)",
+        "feature_type": "population_zone",
+        "population_est": 1850,
+        "vulnerability": "high",
+        "data_origin": "sample"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[
+          [80.2400, 13.0098],
+          [80.2440, 13.0098],
+          [80.2440, 13.0122],
+          [80.2400, 13.0122],
+          [80.2400, 13.0098]
+        ]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "pop-2",
+        "name": "Northern Residential Block (SAMPLE)",
+        "feature_type": "population_zone",
+        "population_est": 1200,
+        "vulnerability": "moderate",
+        "data_origin": "sample"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[
+          [80.2395, 13.0138],
+          [80.2445, 13.0138],
+          [80.2445, 13.0162],
+          [80.2395, 13.0162],
+          [80.2395, 13.0138]
+        ]]
+      }
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "data_origin": "sample",
+  "sensor": "RESQ-Sample-UAV-4K",
+  "frames": [
+    {
+      "source_file": "sample_post_flood.jpg",
+      "frame_index": 0,
+      "timestamp": "2026-12-01T08:15:00Z",
+      "lat": 13.0110,
+      "lon": 80.2420,
+      "alt_m": 100.0,
+      "yaw_deg": 0.0,
+      "pitch_deg": -90.0,
+      "roll_deg": 0.0,
+      "gnss_hdop_m": 1.4,
+      "attitude_uncertainty_deg": 0.8,
+      "intrinsics": {
+        "fx": 900.0,
+        "fy": 900.0,
+        "cx": 640.0,
+        "cy": 360.0,
+        "image_width": 1280,
+        "image_height": 720,
+        "source": "sample_calibration"
+      }
+    },
+    {
+      "source_file": "sample_uav_clip.mp4",
+      "frame_index": 0,
+      "timestamp": "2026-12-01T08:15:05Z",
+      "lat": 13.0110,
+      "lon": 80.2420,
+      "alt_m": 100.0,
+      "yaw_deg": 0.0,
+      "pitch_deg": -90.0,
+      "roll_deg": 0.0,
+      "gnss_hdop_m": 1.4,
+      "attitude_uncertainty_deg": 0.8,
+      "intrinsics": {
+        "fx": 900.0,
+        "fy": 900.0,
+        "cx": 640.0,
+        "cy": 360.0,
+        "image_width": 1280,
+        "image_height": 720,
+        "source": "sample_calibration"
+      }
+    }
+  ]
+}
